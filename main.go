@@ -435,6 +435,29 @@ var (
 	escDownSwallowed atomic.Bool
 )
 
+// physicalLWinDown / physicalRWinDown record whether keyboardProc has seen a
+// real, NON-injected key-down for that Win key with no matching key-up yet.
+// GetAsyncKeyState can't tell a physically held Win key from one held only
+// via injected input (e.g. the Windows On-Screen Keyboard's Win button, which
+// latches Win down while you click its other keys with the mouse), so gesture
+// start (see winKeyHeldForGesture) consults these as well: otherwise clicking
+// the OSK's 'R' key for Win+R would start a move gesture on the OSK itself.
+// Injected events carrying ourInputExtraInfoMarker never reach the tracking
+// (keyboardProc filters them out first), and injected events from anything
+// else never modify these flags either.
+//
+// Only ever written from the hook thread (keyboardProc, and the healing in
+// reconcilePhysicalWinFlag/winKeyHeldForGesture called from mouseProc), but
+// atomic anyway as defense-in-depth, like every other cross-callback flag here.
+var (
+	physicalLWinDown atomic.Bool
+	physicalRWinDown atomic.Bool
+
+	// lastInjectedWinIgnoredLogTime rate-limits the log line that says a
+	// gesture was not started because Win was held only via injected input.
+	lastInjectedWinIgnoredLogTime atomic.Int64
+)
+
 // resetStaleGestureFlags clears winGestureUsed and lmbDownSwallowed/
 // rmbDownSwallowed/mmbDownSwallowed unconditionally.
 //
@@ -5377,13 +5400,21 @@ func mouseProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		return res2.R1
 	}
 
+	// A mouse event that is flagged injected here (ie. it did NOT carry our own
+	// marker, or it was filtered above) comes from something else, most notably
+	// a remote-control tool. Such a tool injects its Win key too, so for those
+	// an injected Win key must still be able to start gestures; see
+	// winKeyHeldForGesture. A real (physical) mouse combined with an injected
+	// Win key is instead the On-Screen Keyboard scenario, which must not.
+	mouseInjected := info.Flags&wincoe.LLMHF_INJECTED != 0
+
 	switch wParam {
 	case wincoe.WM_LBUTTONDOWN: //LMB pressed aka LMBDown or LMB DOWN
 		if isSpuriousDuplicateButtonDown(&lmbDownSwallowed, "LMB", info.Pt) {
 			return 1 // re-swallow; the active gesture (if any) is left completely untouched
 		}
 		// we don't want to trigger our drag gesture if shift/alt/ctrl was held before winkey, because it might have different meaning to other apps.
-		winDown, shiftDown, ctrlDown, altDown := modifierKeyState()
+		winDown, shiftDown, ctrlDown, altDown := gestureModifierKeyState(mouseInjected)
 		// var winDown bool = keyDown(VK_LWIN) || keyDown(VK_RWIN)
 		// var shiftDown bool = keyDown(VK_SHIFT)
 		// var ctrlDown bool = keyDown(VK_CONTROL)
@@ -5423,6 +5454,10 @@ func mouseProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 			// recovery attempt - never on ordinary moves - keeping this cheap.
 			if checkForMissedGestureOnNextMove.CompareAndSwap(true, false) {
 				if missedGestureRecoveryEnabled.Load() {
+					// Deliberately the RAW GetAsyncKeyState view (not gestureModifierKeyState):
+					// our hooks were blind when this Win press happened, so keyboardProc never got
+					// to record whether it was physical. Recovery is armed at most once per return
+					// from a higher-integrity window, so an injected Win here is an accepted edge case.
 					winDown, shiftDown, ctrlDown, altDown := modifierKeyState()
 					if winDown && !ctrlDown && !altDown {
 						switch {
@@ -5854,7 +5889,7 @@ func mouseProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		if isSpuriousDuplicateButtonDown(&rmbDownSwallowed, "RMB", info.Pt) {
 			return 1 // re-swallow; the active gesture (if any) is left completely untouched
 		}
-		winDown, shiftDown, ctrlDown, altDown := modifierKeyState()
+		winDown, shiftDown, ctrlDown, altDown := gestureModifierKeyState(mouseInjected)
 		// var winDown bool = keyDown(VK_LWIN) || keyDown(VK_RWIN)
 		// var shiftDown bool = keyDown(VK_SHIFT)
 		// var ctrlDown bool = keyDown(VK_CONTROL)
@@ -5900,7 +5935,7 @@ func mouseProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		if isSpuriousDuplicateButtonDown(&mmbDownSwallowed, "MMB", info.Pt) {
 			return 1 // re-swallow; MMB has no persistent session, but this avoids double-firing its one-shot Z-order action
 		}
-		winDown, shiftDown, ctrlDown, altDown := modifierKeyState()
+		winDown, shiftDown, ctrlDown, altDown := gestureModifierKeyState(mouseInjected)
 
 		if winDown && !ctrlDown && !altDown {
 			//winDOWN and MMB pressed without ctrl/alt but maybe or not shiftDOWN too, it's a gesture of ours:
@@ -8636,6 +8671,12 @@ func keyboardProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		- chatgpt 5.2
 	*/
 
+	// Remember which Win keys are genuinely, physically held (as opposed to held
+	// only via input injected by something else, eg. the On-Screen Keyboard).
+	// Runs before any swallowing below, so a physical Win-up we swallow later is
+	// still recorded. See trackPhysicalWinKey's doc comment.
+	trackPhysicalWinKey(vk, wParam, k.Flags)
+
 	// Key DOWN
 	if wParam == wincoe.WM_KEYDOWN || wParam == wincoe.WM_SYSKEYDOWN {
 		if vk == wincoe.VK_ESCAPE && (tryCancelActiveGestureViaEsc() || escDownSwallowed.Load()) {
@@ -10855,6 +10896,102 @@ func modifierKeyState() (winDown, shiftDown, ctrlDown, altDown bool) {
 	shiftDown = keyDown(wincoe.VK_SHIFT) || keyDown(wincoe.VK_LSHIFT) || keyDown(wincoe.VK_RSHIFT)
 	ctrlDown = keyDown(wincoe.VK_CONTROL) || keyDown(wincoe.VK_LCONTROL) || keyDown(wincoe.VK_RCONTROL)
 	altDown = keyDown(wincoe.VK_MENU) || keyDown(wincoe.VK_LMENU) || keyDown(wincoe.VK_RMENU)
+	return
+}
+
+// physicalWinFlagFor returns the physicalLWinDown/physicalRWinDown flag for vk
+// (wincoe.VK_LWIN or wincoe.VK_RWIN), or nil for any other key.
+func physicalWinFlagFor(vk uintptr) *atomic.Bool {
+	switch vk {
+	case wincoe.VK_LWIN:
+		return &physicalLWinDown
+	case wincoe.VK_RWIN:
+		return &physicalRWinDown
+	default:
+		return nil
+	}
+}
+
+// reconcilePhysicalWinFlag clears flag if it claims vk is physically held while
+// GetAsyncKeyState says vk isn't down at all. That can only be stale state: a
+// physical key-up we never saw (secure desktop during Win+L, or a higher-integrity
+// foreground window blinding our hooks).
+//
+// Called from keyboardProc on an INJECTED Win key-down: GetAsyncKeyState is still
+// the pre-event state there (it lags the transition being handled, see
+// keyboardProc's own notes), so "not down yet" means nothing physical was
+// holding it before this injected press, and a stale true must not make the
+// injected press look physical.
+func reconcilePhysicalWinFlag(vk uintptr, flag *atomic.Bool) {
+	if flag.Load() && !keyDown(vk) {
+		flag.Store(false)
+	}
+}
+
+// trackPhysicalWinKey is keyboardProc's hook into physicalLWinDown/
+// physicalRWinDown: a real (non-injected) Win key-down/up sets/clears the flag;
+// an injected one (that doesn't carry our marker -- those never get here) never
+// changes it, apart from the staleness healing described on
+// reconcilePhysicalWinFlag. Other keys and non-key-down/up wParams are ignored.
+func trackPhysicalWinKey(vk uint32, wParam uintptr, flags uint32) {
+	flag := physicalWinFlagFor(uintptr(vk))
+	if flag == nil {
+		return
+	}
+	isDown := wParam == wincoe.WM_KEYDOWN || wParam == wincoe.WM_SYSKEYDOWN
+	isUp := wParam == wincoe.WM_KEYUP || wParam == wincoe.WM_SYSKEYUP
+	if !isDown && !isUp {
+		return
+	}
+	if flags&wincoe.LLKHF_INJECTED != 0 {
+		if isDown {
+			reconcilePhysicalWinFlag(uintptr(vk), flag)
+		}
+		return
+	}
+	flag.Store(isDown)
+}
+
+// winKeyHeldForGesture reports whether a Win key counts as held for the purpose
+// of STARTING a winkey+mouse gesture: it must be down per GetAsyncKeyState AND
+// either physically held (see physicalLWinDown) or the triggering mouse event
+// must itself be foreign-injected (mouseInjected, the remote-control case where
+// the tool injects both the keys and the mouse). A Win key held only via
+// injected input while the mouse is real is the On-Screen Keyboard case: not a
+// gesture, the click must reach the OSK's own keys.
+//
+// Also heals a stale physical flag when the key isn't down at all anymore.
+func winKeyHeldForGesture(mouseInjected bool) bool {
+	ignoredInjected := false
+	for _, vk := range [...]uintptr{wincoe.VK_LWIN, wincoe.VK_RWIN} {
+		flag := physicalWinFlagFor(vk)
+		if flag == nil {
+			badprogramming(fmt.Sprintf("BUG: winKeyHeldForGesture: no physical-state flag for vk 0x%X", vk))
+			continue
+		}
+		if !keyDown(vk) {
+			flag.Store(false) // heal: whatever it said, the key isn't down now
+			continue
+		}
+		if flag.Load() || mouseInjected {
+			return true
+		}
+		ignoredInjected = true
+	}
+	if ignoredInjected && rateLimitedLogDue(&lastInjectedWinIgnoredLogTime, time.Second) {
+		logf("winKeyHeldForGesture: a Win key is down only via injected input (eg. On-Screen Keyboard) while the mouse event is real; not treating it as a gesture Win key (log rate-limited to 1/sec)")
+	}
+	return false
+}
+
+// gestureModifierKeyState is modifierKeyState for gesture START decisions: the
+// same, except winDown additionally honors winKeyHeldForGesture. mouseInjected
+// is whether the triggering mouse event was foreign-injected (LLMHF_INJECTED
+// without our marker).
+func gestureModifierKeyState(mouseInjected bool) (winDown, shiftDown, ctrlDown, altDown bool) {
+	// winDown from modifierKeyState is discarded: it can't tell physical from injected.
+	_, shiftDown, ctrlDown, altDown = modifierKeyState()
+	winDown = winKeyHeldForGesture(mouseInjected)
 	return
 }
 

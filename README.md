@@ -86,6 +86,10 @@ When `winbollocks` is run without administrative privileges, it cannot reliably 
 * `winbollocks` detects this Integrity Level mismatch and arms the **Missed Gesture Recovery** feature to catch your input once your cursor leaves the elevated window.
 * **Workaround:** Running `winbollocks` with administrative privileges (via `runasadmin.bat`) avoids this limitation entirely.
 
+**Virtual / injected Win key (On-Screen Keyboard)**
+
+* A Win key held only via injected input (e.g. the Windows On-Screen Keyboard's Win button) does **not** start gestures when your mouse is a real one, so you can click the OSK's keys (Win+R etc.). Remote-control tools, which inject both keys and mouse, still work for gestures.
+
 ---
 
 ### What it explicitly does *not* do
