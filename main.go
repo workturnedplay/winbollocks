@@ -8687,7 +8687,7 @@ func keyboardProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 	trackPhysicalWinKey(vk, wParam, k.Flags)
 
 	// Passive media-key spam watcher (Razer keyboard glitch fixer); never swallows anything, see observeRazerGlitchKey.
-	observeRazerGlitchKey(vk, wParam, k.Flags)
+	observeRazerGlitchKey(vk, wParam, k.Flags, k.Time)
 
 	// Key DOWN
 	if wParam == wincoe.WM_KEYDOWN || wParam == wincoe.WM_SYSKEYDOWN {

@@ -3,86 +3,176 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/workturnedplay/wincoe"
 )
 
-// simulateMediaKeyHold feeds b autorepeat downs every `every` for `total`, returning when (if) it looked like the glitch.
-func simulateMediaKeyHold(b *mediaKeyBurst, start time.Time, total, every time.Duration) (at time.Duration, triggered bool) {
-	for el := time.Duration(0); el <= total; el += every {
-		_, _ = b.feed(start.Add(el), true)
-		if b.looksLikeGlitch() {
-			return el, true
+// razerTestEvent is one event at atMs (relative to the start of the sequence).
+type razerTestEvent struct {
+	atMs uint32
+	down bool
+}
+
+// alternating builds a strictly alternating down/up/down/up... sequence at the given offsets. The standalone tool
+// didn't log which of the glitch's events were downs and which ups, so for the "observed episodes" below this
+// alternation is a GUESS; the traces logged by the watcher itself will replace it.
+func alternating(offsetsMs ...uint32) []razerTestEvent {
+	evs := make([]razerTestEvent, len(offsetsMs))
+	for i, at := range offsetsMs {
+		evs[i] = razerTestEvent{atMs: at, down: i%2 == 0}
+	}
+	return evs
+}
+
+// feedAll feeds evs (offset by base) and returns the first verdict, with the index of the event that caused it (-1 if none).
+func feedAll(b *mediaKeyBurst, base uint32, evs []razerTestEvent) (reason string, idx int) {
+	for i, e := range evs {
+		b.feed(base+e.atMs, e.down)
+		if r, ok := b.glitchReason(); ok {
+			return r, i
 		}
 	}
-	return 0, false
+	return "", -1
+}
+
+// holdEvents simulates a held key: a down, the repeat delay, then autorepeat downs alternating 31/47ms apart (as in the
+// logs), without any key-up, up to totalMs.
+func holdEvents(repeatDelayMs, totalMs uint32) []razerTestEvent {
+	evs := []razerTestEvent{{atMs: 0, down: true}}
+	step := 0
+	for t := repeatDelayMs; t <= totalMs; step++ {
+		evs = append(evs, razerTestEvent{atMs: t, down: true})
+		if step%2 == 0 {
+			t += 31
+		} else {
+			t += 47
+		}
+	}
+	return evs
 }
 
 func TestShortHoldIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	if at, triggered := simulateMediaKeyHold(&b, time.Now(), 3*time.Second, 33*time.Millisecond); triggered {
-		t.Fatalf("a 3s hold must not count as the glitch, triggered at %v", at)
+	if reason, idx := feedAll(&b, 1000, holdEvents(514, 3000)); idx >= 0 {
+		t.Fatalf("a 3s hold must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
-func TestSustainedSpamIsAGlitch(t *testing.T) {
+func TestVeryLongHoldCountsAsStuckKey(t *testing.T) {
 	var b mediaKeyBurst
-	at, triggered := simulateMediaKeyHold(&b, time.Now(), 7*time.Second, 33*time.Millisecond)
-	if !triggered {
-		t.Fatal("7s of autorepeat-rate spam must count as the glitch")
+	evs := holdEvents(514, 7000)
+	reason, idx := feedAll(&b, 1000, evs)
+	if idx < 0 {
+		t.Fatal("a 7s key-up-less burst must count as the glitch")
 	}
-	if at < razerGlitchSustainedFor {
-		t.Fatalf("triggered too early: %v < %v", at, razerGlitchSustainedFor)
+	if evs[idx].atMs < uint32(razerGlitchSustainedFor/time.Millisecond) {
+		t.Fatalf("triggered too early, at +%dms: %s", evs[idx].atMs, reason)
 	}
 }
 
-func TestFastAlternatingSpamIsAGlitchSooner(t *testing.T) {
+func TestSlowTappingIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	start := time.Now()
-	triggeredAt := time.Duration(-1)
-	for i := 0; i < 200; i++ {
-		el := time.Duration(i) * 40 * time.Millisecond
-		_, _ = b.feed(start.Add(el), i%2 == 0)
-		if b.looksLikeGlitch() {
-			triggeredAt = el
-			break
-		}
+	var evs []razerTestEvent
+	for i := uint32(0); i < 40; i++ { // 40 taps, 250ms apart: 10s, 80 events, 40 ups
+		evs = append(evs, razerTestEvent{atMs: i * 250, down: true}, razerTestEvent{atMs: i*250 + 100, down: false})
 	}
-	if triggeredAt < 0 {
-		t.Fatal("alternating down/up spam must count as the glitch")
-	}
-	if triggeredAt >= razerGlitchSustainedFor {
-		t.Fatalf("alternating spam should be recognized via the fast path, but only at %v", triggeredAt)
+	if reason, idx := feedAll(&b, 5000, evs); idx >= 0 {
+		t.Fatalf("tapping must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
-func TestHumanTappingIsNotAGlitch(t *testing.T) {
+func TestRapidRepressesAreAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	start := time.Now()
-	for i := 0; i < 16; i++ { // 16 taps, 250ms apart, ~4s
-		base := time.Duration(i) * 250 * time.Millisecond
-		_, _ = b.feed(start.Add(base), true)
-		_, _ = b.feed(start.Add(base+100*time.Millisecond), false)
-		if b.looksLikeGlitch() {
-			t.Fatalf("tapping must not count as the glitch (tap %d)", i)
+	reason, idx := feedAll(&b, 0, alternating(0, 40, 70, 150, 180, 400))
+	if idx < 0 {
+		t.Fatal("repeated release+press within 80ms must count as the glitch")
+	}
+	if !strings.Contains(reason, "rapid re-presses") {
+		t.Fatalf("unexpected reason: %s", reason)
+	}
+}
+
+// The glitch episodes seen in the standalone tool's logs (offsets in ms since the episode's first event), under the
+// alternation guess described at alternating(). The 4th one (PREV_TRACK at 15:23:23.222: 0,480,592,632,648,672) is
+// left out on purpose: under that guess it shows only one rapid re-press, so it would NOT be detected yet.
+func TestObservedGlitchEpisodesAreDetected(t *testing.T) {
+	episodes := map[string][]razerTestEvent{
+		"PLAY_PAUSE 15:23:17": alternating(0, 32, 96, 456, 512, 592),
+		"PREV_TRACK 15:14:19": alternating(0, 128, 152, 264, 304, 497),
+		"PREV_TRACK 15:14:21": alternating(0, 17, 57, 556, 586, 617, 632),
+	}
+	for name, evs := range episodes {
+		var b mediaKeyBurst
+		if _, idx := feedAll(&b, 123456, evs); idx < 0 {
+			t.Errorf("%s: expected to be detected", name)
 		}
 	}
 }
 
 func TestGapStartsANewBurst(t *testing.T) {
 	var b mediaKeyBurst
-	start := time.Now()
-	if _, had := b.feed(start, true); had {
-		t.Fatal("first event can't finish a previous burst")
-	}
-	finished, had := b.feed(start.Add(razerGlitchMaxEventGap+time.Millisecond), true)
-	if !had || finished.events() != 1 {
-		t.Fatalf("expected the 1-event burst to be reported as finished, got had=%v events=%d", had, finished.events())
-	}
+	b.feed(1000, true)
+	b.feed(1000+uint32(razerGlitchMaxEventGap/time.Millisecond)+1, true)
 	if b.events() != 1 {
 		t.Fatalf("the new burst must contain just the new event, has %d", b.events())
+	}
+}
+
+func TestBackwardsTimestampStartsANewBurst(t *testing.T) {
+	var b mediaKeyBurst
+	b.feed(1000, true)
+	b.feed(900, true)
+	if b.events() != 1 {
+		t.Fatalf("an event older than the previous one must start a new burst, burst has %d events", b.events())
+	}
+}
+
+func TestTimestampWrapKeepsTheBurst(t *testing.T) {
+	var b mediaKeyBurst
+	b.feed(0xFFFFFF00, true)
+	b.feed(0x10, false) // 272ms later, across the uint32 wrap
+	if b.events() != 2 || b.duration() != 272*time.Millisecond {
+		t.Fatalf("expected one 2-event burst of 272ms, got %d events over %v", b.events(), b.duration())
+	}
+}
+
+func TestTraceString(t *testing.T) {
+	var b mediaKeyBurst
+	b.feed(5000, true)
+	b.feed(5032, false)
+	b.feed(5096, true)
+	if got, want := b.traceString(), "D0 U32 D96"; got != want {
+		t.Fatalf("trace = %q, want %q", got, want)
+	}
+
+	var c mediaKeyBurst
+	for i := uint32(0); i < razerGlitchTraceMaxEvents+5; i++ {
+		c.feed(i*10, i%2 == 0)
+	}
+	if !strings.Contains(c.traceString(), "+5 more events not traced") {
+		t.Fatalf("expected the overflow note, got %q", c.traceString())
+	}
+}
+
+func TestRazerResetLimiter(t *testing.T) {
+	var l razerResetLimiter
+	base := time.Now()
+	for i := 0; i < razerGlitchStormMaxResets; i++ {
+		if !l.allow(base.Add(time.Duration(i) * time.Second)) {
+			t.Fatalf("attempt %d must be allowed", i)
+		}
+	}
+	if l.allow(base.Add(razerGlitchStormWindow - time.Second)) {
+		t.Fatal("an attempt beyond the limit within the window must be denied")
+	}
+	if !l.allow(base.Add(razerGlitchStormWindow)) {
+		t.Fatal("once the oldest attempt left the window, a new one must be allowed")
+	}
+	if l.allow(base.Add(razerGlitchStormWindow)) {
+		t.Fatal("but only one: the next-oldest attempt is still inside the window")
 	}
 }
 

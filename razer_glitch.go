@@ -38,45 +38,56 @@ import (
 //
 // Telling the glitch from a legitimately held (or rapidly tapped) media key can't be done perfectly, since a held
 // key's autorepeat looks like spam too; a false positive costs a needless ~second of dead keyboard. So instead of
-// "N events in a short window" (fine for a program that exits after 10 seconds, not for non-stop monitoring), it
-// looks for a SUSTAINED burst, see mediaKeyBurst/looksLikeGlitch. Tune the constants below from the logged burst summaries.
+// "N events in a short window" (fine for a program that exits after 10 seconds, not for non-stop monitoring: simply
+// holding a key for 0.7s already produces that many events), it looks for things a held or tapped key doesn't do,
+// see mediaKeyBurst.glitchReason. Observed so far: the glitch comes as short, irregular bursts of ~6 events within
+// ~0.7s rather than as sustained spam, and it can come right back after a reset. Tune the constants below from the
+// logged burst traces.
 
 const (
 	// razerVendorProductID is matched (case-insensitively) against device instance IDs.
 	razerVendorProductID = "VID_1532&PID_0109"
 
 	// razerGlitchMaxEventGap: events of the same media key further apart than this start a new burst. Must exceed the
-	// keyboard's slowest autorepeat interval (2.5 Hz = 400ms); the initial repeat delay (up to 1s) just starts a new burst.
-	razerGlitchMaxEventGap = 500 * time.Millisecond
+	// ~500ms initial autorepeat delay (Windows allows up to 1s; such a hold's first down then just starts its own
+	// burst) and the pauses of up to ~500ms seen INSIDE glitch episodes.
+	razerGlitchMaxEventGap = 750 * time.Millisecond
 
-	// razerGlitchSustainedFor: a burst this long (with razerGlitchMinEvents) is the glitch. Nobody holds a media key this long on purpose.
+	// razerGlitchRepressMaxGap/razerGlitchMinRapidRepresses: a key-down within razerGlitchRepressMaxGap of the key-up
+	// right before it is a "rapid re-press" (the glitch's contact-bounce-like flicker); a human releasing and pressing
+	// the same media key again that fast is nearly impossible, and a held key has no key-ups at all. This many of
+	// them within one burst count as the glitch.
+	razerGlitchRepressMaxGap     = 80 * time.Millisecond
+	razerGlitchMinRapidRepresses = 2
+
+	// razerGlitchSustainedFor/razerGlitchMinEvents: a burst without any key-up (what a held key looks like, and what a
+	// "stuck down" key would look like) this long, with at least this many events, counts as the glitch too.
+	// Nobody holds a media key this long on purpose. Key-up-less only: rapid tapping for this long must not count.
 	razerGlitchSustainedFor = 5 * time.Second
+	razerGlitchMinEvents    = 30
 
-	// razerGlitchMinEvents: minimum key events (downs+ups) inside the burst; keeps slow repeat rates from qualifying.
-	razerGlitchMinEvents = 30
+	// razerGlitchLogBurstMinEvents: finished bursts with at least this many events that did NOT count as the glitch
+	// are logged (with their trace), to help tuning the thresholds.
+	razerGlitchLogBurstMinEvents = 4
 
-	// razerGlitchFastMinReleases/razerGlitchFastSustainedFor: a held key never produces key-ups between its downs, so a
-	// burst that contains this many releases is spam of a kind no held key can make, and needs less time to be believed.
-	razerGlitchFastMinReleases  = 8
-	razerGlitchFastSustainedFor = 2 * time.Second
+	// razerGlitchTraceMaxEvents caps how many events of one burst are remembered for the logs (the rest is only counted).
+	razerGlitchTraceMaxEvents = 48
 
-	// razerGlitchLogBurstMinDuration: finished bursts at least this long that did NOT count as the glitch are logged,
-	// to help tuning the thresholds.
-	razerGlitchLogBurstMinDuration = 2 * time.Second
-
-	// razerGlitchResetCooldown: minimum time between two reset attempts, so a persistent condition can't cause a reset loop.
-	razerGlitchResetCooldown = 30 * time.Second
+	// razerGlitchStormMaxResets/razerGlitchStormWindow: at most this many reset attempts per window, so a glitch
+	// that a reset can't cure (or a false-positive loop) doesn't keep the keyboard permanently re-enumerating. There
+	// is deliberately no cooldown beyond that: the glitch can come back right after a reset and then it should be reset again.
+	razerGlitchStormMaxResets = 5
+	razerGlitchStormWindow    = 60 * time.Second
 )
+
+// Static assertion: the reset limiter below needs at least one slot.
+var _ = [razerGlitchStormMaxResets - 1]struct{}{}
 
 // razerGlitchFixEnabled gates the whole feature. Default false (zero value): the VID/PID above is specific to one
 // keyboard model. Toggleable via systray; persisted like every other systray toggle (see persistedSettings).
 var razerGlitchFixEnabled atomic.Bool
 
 var (
-	// lastRazerResetClaimUnixNano is the cooldown clock, claimed via rateLimitedLogDue (a generic "at most once per
-	// duration, claimed atomically" gate, despite its name).
-	lastRazerResetClaimUnixNano atomic.Int64
-
 	// razerGlitchResetInFlight is true while a recovery goroutine runs, so there is never more than one.
 	razerGlitchResetInFlight atomic.Bool
 )
@@ -110,72 +121,186 @@ func razerMediaKeyIndex(vk uint32) (int, bool) {
 	return int(vk - wincoe.VK_VOLUME_DOWN), true
 }
 
-// mediaKeyBurst tracks one media key's current run of events, where consecutive events are at most
-// razerGlitchMaxEventGap apart.
-type mediaKeyBurst struct {
-	started time.Time
-	last    time.Time
-	downs   uint64 // includes autorepeats
-	ups     uint64
+// razerTraceEvent is one remembered event of a burst, see mediaKeyBurst.trace.
+type razerTraceEvent struct {
+	offsetMs uint32 // since the burst's first event
+	down     bool
 }
 
-func (b *mediaKeyBurst) events() uint64 { return b.downs + b.ups }
+// mediaKeyBurst tracks one media key's current run of events, where consecutive events are at most
+// razerGlitchMaxEventGap apart.
+//
+// Times are the hook's own event timestamps (KBDLLHOOKSTRUCT.Time, in ms, wrapping after ~49 days, hence the uint32
+// subtractions), not time.Now() at processing time: those would be skewed when the hook thread was stalled and then
+// catches up with a backlog, which would make ordinary slow taps look like rapid re-presses.
+type mediaKeyBurst struct {
+	startedMs uint32
+	lastMs    uint32
+	lastDown  bool // whether the previous event was a key-down
+	downs     int  // includes autorepeats
+	ups       int
 
-func (b *mediaKeyBurst) duration() time.Duration { return b.last.Sub(b.started) }
+	// rapidRepresses counts key-downs that came within razerGlitchRepressMaxGap of the key-up right before them.
+	rapidRepresses int
 
-// feed records one event at now. If the previous burst had already ended (gap too long) it is returned as finished
-// (hadFinished=true) and a fresh burst is started with this event.
-func (b *mediaKeyBurst) feed(now time.Time, isDown bool) (finished mediaKeyBurst, hadFinished bool) {
-	if b.events() > 0 && now.Sub(b.last) > razerGlitchMaxEventGap {
-		finished, hadFinished = *b, true
+	trace  [razerGlitchTraceMaxEvents]razerTraceEvent
+	traced int
+}
+
+func (b *mediaKeyBurst) events() int { return b.downs + b.ups }
+
+// razerMsGap is the wrap-safe duration from earlierMs to laterMs; a laterMs that is actually earlier comes out as a
+// huge gap, which is the safe answer (starts a new burst).
+func razerMsGap(laterMs, earlierMs uint32) time.Duration {
+	return time.Duration(laterMs-earlierMs) * time.Millisecond
+}
+
+func (b *mediaKeyBurst) duration() time.Duration { return razerMsGap(b.lastMs, b.startedMs) }
+
+// endedBefore reports whether the burst is over by the time of an event at tMs (too long since its last event).
+func (b *mediaKeyBurst) endedBefore(tMs uint32) bool {
+	return b.events() > 0 && razerMsGap(tMs, b.lastMs) > razerGlitchMaxEventGap
+}
+
+// feed records one event at tMs. If the previous burst had already ended (gap too long) it is silently dropped
+// and a fresh burst is started with this event; reporting finished bursts is sweepEndedRazerBursts's job.
+func (b *mediaKeyBurst) feed(tMs uint32, isDown bool) {
+	if b.endedBefore(tMs) {
 		*b = mediaKeyBurst{}
 	}
 	if b.events() == 0 {
-		b.started = now
+		b.startedMs = tMs
+	} else if isDown && !b.lastDown && razerMsGap(tMs, b.lastMs) <= razerGlitchRepressMaxGap {
+		b.rapidRepresses++ // the previous event was a key-up, just a moment ago
 	}
-	b.last = now
+	if b.traced < len(b.trace) {
+		b.trace[b.traced] = razerTraceEvent{offsetMs: tMs - b.startedMs, down: isDown}
+		b.traced++
+	}
+	b.lastMs = tMs
+	b.lastDown = isDown
 	if isDown {
 		b.downs++
 	} else {
 		b.ups++
 	}
-	return finished, hadFinished
 }
 
-// looksLikeGlitch reports whether the burst is long and dense enough to be the glitch rather than a held/tapped key.
-func (b *mediaKeyBurst) looksLikeGlitch() bool {
-	if b.events() < razerGlitchMinEvents {
-		return false
+// glitchReason reports whether the burst is something a held or tapped key doesn't do, and why.
+func (b *mediaKeyBurst) glitchReason() (reason string, isGlitch bool) {
+	if b.rapidRepresses >= razerGlitchMinRapidRepresses {
+		return fmt.Sprintf("%d rapid re-presses (pressed again within %v of being released)", b.rapidRepresses, razerGlitchRepressMaxGap), true
 	}
-	need := razerGlitchSustainedFor
-	if b.ups >= razerGlitchFastMinReleases {
-		need = razerGlitchFastSustainedFor
+	if b.ups == 0 && b.events() >= razerGlitchMinEvents && b.duration() >= razerGlitchSustainedFor {
+		return fmt.Sprintf("a burst without any key-up lasting %.1fs (a held key would have been released by now)", b.duration().Seconds()), true
 	}
-	return b.duration() >= need
+	return "", false
 }
 
-// describe renders the burst's numbers for the logs, which is also how you learn what the real glitch looks like.
+// traceString renders the remembered events as eg. "D0 U32 D96": D=down, U=up, ms since the burst's first event.
+func (b *mediaKeyBurst) traceString() string {
+	var sb strings.Builder
+	for i := 0; i < b.traced; i++ {
+		if i > 0 {
+			sb.WriteByte(' ')
+		}
+		kind := 'U'
+		if b.trace[i].down {
+			kind = 'D'
+		}
+		fmt.Fprintf(&sb, "%c%d", kind, b.trace[i].offsetMs)
+	}
+	if more := b.events() - b.traced; more > 0 {
+		fmt.Fprintf(&sb, " ...(+%d more events not traced)", more)
+	}
+	return sb.String()
+}
+
+// describe renders the burst's numbers and trace for the logs, which is also how you learn what the real glitch looks like.
 func (b *mediaKeyBurst) describe() string {
 	dur := b.duration()
 	rate := 0.0
 	if secs := dur.Seconds(); secs > 0 {
 		rate = float64(b.events()) / secs
 	}
-	return fmt.Sprintf("%d downs + %d ups = %d events over %.2fs (%.1f events/s)", b.downs, b.ups, b.events(), dur.Seconds(), rate)
+	return fmt.Sprintf("%d downs + %d ups = %d events over %.2fs (%.1f events/s), %d rapid re-press(es); trace: %s",
+		b.downs, b.ups, b.events(), dur.Seconds(), rate, b.rapidRepresses, b.traceString())
+}
+
+// razerResetLimiter allows at most razerGlitchStormMaxResets reset attempts per razerGlitchStormWindow (sliding).
+// Not synchronized: only used from the hook thread (see onRazerGlitchDetected).
+type razerResetLimiter struct {
+	times [razerGlitchStormMaxResets]time.Time
+	next  int
+}
+
+// allow reports whether an attempt at now is allowed and, if so, records it.
+func (l *razerResetLimiter) allow(now time.Time) bool {
+	// The slot about to be overwritten holds the oldest of the last N attempts.
+	if oldest := l.times[l.next]; !oldest.IsZero() && now.Sub(oldest) < razerGlitchStormWindow {
+		return false
+	}
+	l.times[l.next] = now
+	l.next = (l.next + 1) % len(l.times)
+	return true
+}
+
+var (
+	// razerGlitchEpoch is bumped by the recovery goroutine once a reset attempt is over, see syncRazerGlitchEpoch.
+	razerGlitchEpoch atomic.Uint64
+
+	// The rest is only touched from the hook thread.
+	razerSeenEpoch             uint64
+	razerResets                razerResetLimiter
+	razerResetLimitNoticeShown bool
+
+	// lastRazerGlitchSuppressedLogTime rate-limits the "glitch seen but ignored" log lines.
+	lastRazerGlitchSuppressedLogTime atomic.Int64
+)
+
+// syncRazerGlitchEpoch forgets all partial bursts if a reset happened since the last event: whatever was seen before
+// it (including the trailing events of the very glitch that caused it) says nothing about the keyboard afterwards.
+func syncRazerGlitchEpoch() {
+	if cur := razerGlitchEpoch.Load(); cur != razerSeenEpoch {
+		razerSeenEpoch = cur
+		for i := range razerMediaBursts {
+			razerMediaBursts[i] = mediaKeyBurst{}
+		}
+	}
+}
+
+// sweepEndedRazerBursts reports (log) and forgets the bursts that are over by the time of an event at nowMs. Called on
+// every key event, not just media keys, so a finished burst is reported promptly instead of only when that same
+// media key happens to be pressed again.
+func sweepEndedRazerBursts(nowMs uint32) {
+	for i := range razerMediaBursts {
+		b := &razerMediaBursts[i]
+		if !b.endedBefore(nowMs) {
+			continue
+		}
+		if b.events() >= razerGlitchLogBurstMinEvents {
+			logf("Razer glitch watcher: a %s burst ended without counting as the glitch: %s", razerMediaKeyNames[i], b.describe())
+		}
+		*b = mediaKeyBurst{}
+	}
 }
 
 // observeRazerGlitchKey is keyboardProc's entry point into the glitch watcher. Purely passive: it never swallows
-// or alters anything, and costs one atomic load plus a range check for every non-media key.
-func observeRazerGlitchKey(vk uint32, wParam uintptr, flags uint32) {
+// or alters anything, and costs one atomic load for every key while the feature is off, and (on top of that) an epoch
+// check and a sweep over a handful of small structs while it's on.
+func observeRazerGlitchKey(vk uint32, wParam uintptr, flags, eventTimeMs uint32) {
 	if !razerGlitchFixEnabled.Load() {
-		return
-	}
-	idx, ok := razerMediaKeyIndex(vk)
-	if !ok {
 		return
 	}
 	if flags&wincoe.LLKHF_INJECTED != 0 {
 		return // the glitch is the keyboard itself; injected media keys (remote tools, macros, ...) are never it
+	}
+	syncRazerGlitchEpoch()
+	sweepEndedRazerBursts(eventTimeMs)
+
+	idx, ok := razerMediaKeyIndex(vk)
+	if !ok {
+		return
 	}
 	var isDown bool
 	switch wParam {
@@ -188,14 +313,12 @@ func observeRazerGlitchKey(vk uint32, wParam uintptr, flags uint32) {
 	}
 
 	b := &razerMediaBursts[idx]
-	finished, hadFinished := b.feed(time.Now(), isDown)
-	if hadFinished && finished.duration() >= razerGlitchLogBurstMinDuration {
-		logf("Razer glitch watcher: a %s burst ended without counting as the glitch: %s", razerMediaKeyNames[idx], finished.describe())
-	}
-	if !b.looksLikeGlitch() {
+	b.feed(eventTimeMs, isDown)
+	reason, isGlitch := b.glitchReason()
+	if !isGlitch {
 		return
 	}
-	summary := fmt.Sprintf("%s: %s", razerMediaKeyNames[idx], b.describe())
+	summary := fmt.Sprintf("%s: %s; %s", razerMediaKeyNames[idx], reason, b.describe())
 	*b = mediaKeyBurst{} // so the same spam isn't reported again, and again, until it ends
 	onRazerGlitchDetected(summary)
 }
@@ -203,14 +326,25 @@ func observeRazerGlitchKey(vk uint32, wParam uintptr, flags uint32) {
 // onRazerGlitchDetected runs on the hook thread: it only decides whether to react and, if so, hands the actual (slow)
 // work to a goroutine.
 func onRazerGlitchDetected(summary string) {
-	if !rateLimitedLogDue(&lastRazerResetClaimUnixNano, razerGlitchResetCooldown) {
-		logf("Razer glitch watcher: glitch seen again (%s) but a reset was already handled less than %v ago; ignoring", summary, razerGlitchResetCooldown)
-		return
-	}
 	if !razerGlitchResetInFlight.CompareAndSwap(false, true) {
-		logf("Razer glitch watcher: glitch seen again (%s) while a reset is still in progress; ignoring", summary)
+		if rateLimitedLogDue(&lastRazerGlitchSuppressedLogTime, time.Second) {
+			logf("Razer glitch watcher: glitch seen again (%s) while a reset is still in progress; ignoring (log rate-limited to 1/sec)", summary)
+		}
 		return
 	}
+	if !razerResets.allow(time.Now()) {
+		razerGlitchResetInFlight.Store(false)
+		if rateLimitedLogDue(&lastRazerGlitchSuppressedLogTime, time.Second) {
+			logf("Razer glitch watcher: glitch seen again (%s) but %d reset attempts were already made within the last %v; not resetting again for now (log rate-limited to 1/sec)",
+				summary, razerGlitchStormMaxResets, razerGlitchStormWindow)
+		}
+		if !razerResetLimitNoticeShown {
+			razerResetLimitNoticeShown = true
+			showTrayInfo(selfName, fmt.Sprintf("Razer keyboard glitch keeps coming back (%d resets within %v already); pausing resets for a while.", razerGlitchStormMaxResets, razerGlitchStormWindow))
+		}
+		return
+	}
+	razerResetLimitNoticeShown = false
 	go runRazerGlitchRecovery(summary)
 }
 
@@ -218,6 +352,7 @@ func onRazerGlitchDetected(summary string) {
 // never on the hook or main thread: SetupDiCallClassInstaller can take seconds and broadcasts device-change messages.
 func runRazerGlitchRecovery(summary string) {
 	defer razerGlitchResetInFlight.Store(false)
+	defer razerGlitchEpoch.Add(1) // runs before the in-flight flag is cleared (LIFO); makes the hook thread forget the pre-reset bursts, see syncRazerGlitchEpoch
 	defer func() {
 		if r := recover(); r != nil {
 			logf("CRITICAL: panic in the Razer glitch recovery goroutine, recovered: %v\n%s", r, debug.Stack())
@@ -298,7 +433,7 @@ func logRazerGlitchFixState(when string) {
 		return
 	}
 	if isAdmin {
-		logf("Razer keyboard glitch fix %s: watching media keys for sustained spam, will reset the keyboard if it happens", when)
+		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (rapid re-presses, or a long burst without any key-up), will reset the keyboard if it happens", when)
 		return
 	}
 	logf("Razer keyboard glitch fix %s but %s isn't running as Administrator: a glitch will be detected and logged but the keyboard can't be reset (use runasadmin.bat)", when, selfName)
@@ -307,8 +442,8 @@ func logRazerGlitchFixState(when string) {
 
 // razerGlitchFixMenuText is the systray item's text.
 func razerGlitchFixMenuText() string {
-	text := fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and reset the keyboard when it's detected (a media key spamming for %v+ counts)",
-		razerVendorProductID, razerGlitchSustainedFor)
+	text := fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and reset the keyboard when it's detected (a media key pressed again within %v of its release %d+ times in a burst, or held without any release for %v+, counts)",
+		razerVendorProductID, razerGlitchRepressMaxGap, razerGlitchMinRapidRepresses, razerGlitchSustainedFor)
 	if !isAdmin {
 		text += " (you're not elevated: it can only detect and log it, resetting needs Administrator rights)"
 	}
