@@ -297,6 +297,7 @@ const (
 	MENU_TOGGLE_SYNC_MOVE                          = 27
 	MENU_TOGGLE_ASYNC_FLOW_CONTROL                 = 28
 	MENU_TOGGLE_PAINT_GATE                         = 29
+	MENU_TOGGLE_RAZER_GLITCH_FIX                   = 30
 )
 
 const (
@@ -3002,6 +3003,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("virtualizationDetectionEnabled", &virtualizationDetectionEnabled),
 	atomicBoolSetting("snapToEdgesEnabled", &snapToEdgesEnabled),
 	atomicBoolSetting("minimizeWhenCantSendToBack", &minimizeWhenCantSendToBack),
+	atomicBoolSetting("razerGlitchFixEnabled", &razerGlitchFixEnabled),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -7748,6 +7750,9 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 					MENU_TOGGLE_DISABLE_FILE_LOGGING, noFileLogText)
 			}
 
+			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_FIX,
+				razerGlitchFixMenuText(), razerGlitchFixEnabled.Load(), false)
+
 			{
 				// Read-only diagnostic row, grayed/disabled so it can never
 				// be "selected" -- it's informational only. Recomputed
@@ -7959,6 +7964,10 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 
 			case MENU_TOGGLE_DISABLE_FILE_LOGGING:
 				toggleAndPersist(&disableFileLogging)
+
+			case MENU_TOGGLE_RAZER_GLITCH_FIX:
+				toggleAndPersist(&razerGlitchFixEnabled)
+				logRazerGlitchFixState("was enabled via the systray")
 
 			case MENU_EXIT:
 				//procUnhookWindowsHookEx.Call(uintptr(mouseHook))
@@ -8676,6 +8685,9 @@ func keyboardProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 	// Runs before any swallowing below, so a physical Win-up we swallow later is
 	// still recorded. See trackPhysicalWinKey's doc comment.
 	trackPhysicalWinKey(vk, wParam, k.Flags)
+
+	// Passive media-key spam watcher (Razer keyboard glitch fixer); never swallows anything, see observeRazerGlitchKey.
+	observeRazerGlitchKey(vk, wParam, k.Flags)
 
 	// Key DOWN
 	if wParam == wincoe.WM_KEYDOWN || wParam == wincoe.WM_SYSKEYDOWN {
@@ -9767,6 +9779,8 @@ func runApplication(_token theILockedMainThreadToken) error { //XXX: must be cal
 	if err4 := initTray(); err4 != nil {
 		return fmt.Errorf("failed to init tray: %w", err4)
 	}
+
+	logRazerGlitchFixState("is enabled in " + settingsFilePath) // needs the tray (it may show a notification)
 
 	// if res := procWTSRegisterSessionNotification.Call(uintptr(mainMsgHwnd), NOTIFY_FOR_THIS_SESSION); res.Failed() {
 	if res := wincoe.WTSRegisterSessionNotification(hwnd, wincoe.NOTIFY_FOR_THIS_SESSION); res.Failed() {

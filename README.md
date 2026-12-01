@@ -50,6 +50,10 @@ The following behaviors are implemented:
 * Releasing the Windows key after a handled gesture does **not** open the Start menu.
 * This is achieved by injecting a quick Right-Ctrl (`VK_RCONTROL`) tap to disarm the shell.
 
+**5b. Razer keyboard media-key glitch fixer (optional, off by default)**
+
+* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in the systray, `winbollocks` passively watches the media keys for sustained spam (it never swallows them) and restarts the keyboard device, like `devcon restart` does. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
+
 **6. Missed Gesture Recovery**
 
 * Automatically detects if a Win-key gesture was "missed" because a higher-integrity (elevated) window temporarily blinded the hooks.
@@ -72,6 +76,7 @@ Right-clicking the `winbollocks` icon in the system tray provides a massive list
 | **Require WinKey Held** | Instantly stops any active move or resize gesture if the Windows key is released mid-action. |
 | **Immediate Overlay Repaint** | Forces the resize overlay to repaint synchronously, preventing freezes during rapid resizing. |
 | **Missed Gesture Recovery** | Arms the recovery system to catch gestures lost to Admin windows. |
+| **Razer glitch fix** | Watches the media keys for sustained spam (the Razer keyboard glitch) and resets the keyboard when detected; the reset needs Administrator rights. |
 | **Diagnostic Input State** | A read-only menu item showing exactly what modifier keys the app currently thinks are held down. |
 
 ---
@@ -97,7 +102,7 @@ When `winbollocks` is run without administrative privileges, it cannot reliably 
 * It does **not** modify system keyboard mappings.
 * It does **not** require administrator privileges (unless you want to manipulate admin windows like Task Manager).
 
-The keyboard hook exists to track modifier key state (Win / Shift / Ctrl / Alt), to suppress Start menu activation after handled gestures (by swallowing the `winkey_UP` event and injecting a quick Right-Ctrl tap), to cancel an active gesture on ESC, and to react to Shift press/release during an active resize (mirror / radial shrink). No other key combinations are acted upon.
+The keyboard hook exists to track modifier key state (Win / Shift / Ctrl / Alt), to suppress Start menu activation after handled gestures (by swallowing the `winkey_UP` event and injecting a quick Right-Ctrl tap), to cancel an active gesture on ESC, and to react to Shift press/release during an active resize (mirror / radial shrink). If you enable the Razer glitch fix, it also passively watches the media keys (never swallowing them). No other key combinations are acted upon.
 
 ---
 

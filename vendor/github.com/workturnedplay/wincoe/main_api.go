@@ -952,7 +952,6 @@ func CheckWinResult(
 		// Many Win32 APIs (e.g. GetExtendedUdpTable) return the error in r1.
 		// Only treat r1 as an errno if it's non-zero.
 		if errno, ok := errnoFromR1(r1); ok { // a plausible non-zero Win32 error code in r1 (so never ERROR_SUCCESS)
-
 			//I keep the redundancy of these 2 compile-time asserts(type and var) here, on purpose(and the package level one before this function there as well):
 
 			// Local compile-time assertion trap(to avoid that inner 'if'):
@@ -6146,6 +6145,15 @@ const (
 	VK_F      = 0x46
 	VK_F12    = 0x7B // F12
 	VK_ESCAPE = 0x1B
+
+	// Media/consumer virtual keys, contiguous from VK_VOLUME_DOWN to VK_MEDIA_PLAY_PAUSE (relied upon by callers that index by offset).
+	VK_VOLUME_MUTE      = 0xAD
+	VK_VOLUME_DOWN      = 0xAE
+	VK_VOLUME_UP        = 0xAF
+	VK_MEDIA_NEXT_TRACK = 0xB0
+	VK_MEDIA_PREV_TRACK = 0xB1
+	VK_MEDIA_STOP       = 0xB2
+	VK_MEDIA_PLAY_PAUSE = 0xB3
 )
 
 const WS_THICKFRAME = 0x00040000 // or WS_SIZEBOX which has same value (as per chatgpt 5.5)
