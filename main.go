@@ -7331,6 +7331,10 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		}
 		return 0
 
+	case WM_POWERBROADCAST:
+		onPowerBroadcast(wParam)
+		return 1 // TRUE, as documented for the PBT_ notifications
+
 	case wincoe.WM_QUERYENDSESSION:
 		// system is asking permission to end session
 		logf("system is asking permission to end session")
@@ -8687,7 +8691,7 @@ func keyboardProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 	trackPhysicalWinKey(vk, wParam, k.Flags)
 
 	// Passive media-key spam watcher (Razer keyboard glitch fixer); never swallows anything, see observeRazerGlitchKey.
-	observeRazerGlitchKey(vk, wParam, k.Flags, k.Time)
+	observeRazerGlitchKey(vk, wParam, k.Time)
 
 	// Key DOWN
 	if wParam == wincoe.WM_KEYDOWN || wParam == wincoe.WM_SYSKEYDOWN {

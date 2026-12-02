@@ -16,9 +16,8 @@ type razerTestEvent struct {
 	down bool
 }
 
-// alternating builds a strictly alternating down/up/down/up... sequence at the given offsets. The standalone tool
-// didn't log which of the glitch's events were downs and which ups, so for the "observed episodes" below this
-// alternation is a GUESS; the traces logged by the watcher itself will replace it.
+// alternating builds a strictly alternating down/up/down/up... sequence at the given offsets, which is what the real
+// glitch looks like (confirmed by the standalone tool's key-level logs).
 func alternating(offsetsMs ...uint32) []razerTestEvent {
 	evs := make([]razerTestEvent, len(offsetsMs))
 	for i, at := range offsetsMs {
@@ -28,10 +27,10 @@ func alternating(offsetsMs ...uint32) []razerTestEvent {
 }
 
 // feedAll feeds evs (offset by base) and returns the first verdict, with the index of the event that caused it (-1 if none).
-func feedAll(b *mediaKeyBurst, base uint32, evs []razerTestEvent) (reason string, idx int) {
+func feedAll(b *mediaKeyBurst, base uint32, evs []razerTestEvent, sensitive bool) (reason string, idx int) {
 	for i, e := range evs {
 		b.feed(base+e.atMs, e.down)
-		if r, ok := b.glitchReason(); ok {
+		if r, ok := b.glitchReason(sensitive); ok {
 			return r, i
 		}
 	}
@@ -54,9 +53,17 @@ func holdEvents(repeatDelayMs, totalMs uint32) []razerTestEvent {
 	return evs
 }
 
+// The real episodes from the standalone tool's key-level logs (offsets in hook ms since each episode's first event).
+var (
+	episodeA = alternating(0, 15, 46, 93, 171, 203, 218, 234) // PREV_TRACK 20:13:47: very short presses and rapid re-presses
+	episodeB = alternating(0, 78, 625, 735, 1000, 1063)       // PREV_TRACK 20:13:49: human-looking, 0.4s after a reset
+	episodeC = alternating(0, 109, 172, 281, 375, 453)        // PLAY_PAUSE 05:59:42: the user's own deliberate fast triple tap
+	episodeD = alternating(0, 16, 125, 313, 516, 531)         // PREV_TRACK 05:59:45: two 15-16ms presses
+)
+
 func TestShortHoldIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	if reason, idx := feedAll(&b, 1000, holdEvents(514, 3000)); idx >= 0 {
+	if reason, idx := feedAll(&b, 1000, holdEvents(514, 3000), true); idx >= 0 {
 		t.Fatalf("a 3s hold must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
@@ -64,7 +71,7 @@ func TestShortHoldIsNotAGlitch(t *testing.T) {
 func TestVeryLongHoldCountsAsStuckKey(t *testing.T) {
 	var b mediaKeyBurst
 	evs := holdEvents(514, 7000)
-	reason, idx := feedAll(&b, 1000, evs)
+	reason, idx := feedAll(&b, 1000, evs, false)
 	if idx < 0 {
 		t.Fatal("a 7s key-up-less burst must count as the glitch")
 	}
@@ -79,35 +86,63 @@ func TestSlowTappingIsNotAGlitch(t *testing.T) {
 	for i := uint32(0); i < 40; i++ { // 40 taps, 250ms apart: 10s, 80 events, 40 ups
 		evs = append(evs, razerTestEvent{atMs: i * 250, down: true}, razerTestEvent{atMs: i*250 + 100, down: false})
 	}
-	if reason, idx := feedAll(&b, 5000, evs); idx >= 0 {
+	if reason, idx := feedAll(&b, 5000, evs, false); idx >= 0 {
 		t.Fatalf("tapping must not count as the glitch (event %d): %s", idx, reason)
+	}
+}
+
+func TestShortPressesAreAGlitch(t *testing.T) {
+	var b mediaKeyBurst
+	reason, idx := feedAll(&b, 0, alternating(0, 16, 500, 516), false)
+	if idx != 3 || !strings.Contains(reason, "short key presses") {
+		t.Fatalf("two 16ms presses must count as the glitch at the second release, got idx=%d reason=%q", idx, reason)
 	}
 }
 
 func TestRapidRepressesAreAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	reason, idx := feedAll(&b, 0, alternating(0, 40, 70, 150, 180, 400))
-	if idx < 0 {
-		t.Fatal("repeated release+press within 80ms must count as the glitch")
-	}
-	if !strings.Contains(reason, "rapid re-presses") {
-		t.Fatalf("unexpected reason: %s", reason)
+	reason, idx := feedAll(&b, 0, alternating(0, 40, 70, 150, 180, 400), false)
+	if idx < 0 || !strings.Contains(reason, "rapid re-presses") {
+		t.Fatalf("repeated release+press within %v must count as the glitch, got idx=%d reason=%q", razerGlitchRepressMaxGap, idx, reason)
 	}
 }
 
-// The glitch episodes seen in the standalone tool's logs (offsets in ms since the episode's first event), under the
-// alternation guess described at alternating(). The 4th one (PREV_TRACK at 15:23:23.222: 0,480,592,632,648,672) is
-// left out on purpose: under that guess it shows only one rapid re-press, so it would NOT be detected yet.
-func TestObservedGlitchEpisodesAreDetected(t *testing.T) {
-	episodes := map[string][]razerTestEvent{
-		"PLAY_PAUSE 15:23:17": alternating(0, 32, 96, 456, 512, 592),
-		"PREV_TRACK 15:14:19": alternating(0, 128, 152, 264, 304, 497),
-		"PREV_TRACK 15:14:21": alternating(0, 17, 57, 556, 586, 617, 632),
-	}
-	for name, evs := range episodes {
+func TestObservedGlitchEpisodes(t *testing.T) {
+	for name, evs := range map[string][]razerTestEvent{"A": episodeA, "D": episodeD} {
 		var b mediaKeyBurst
-		if _, idx := feedAll(&b, 123456, evs); idx < 0 {
-			t.Errorf("%s: expected to be detected", name)
+		if reason, idx := feedAll(&b, 123456, evs, false); idx < 0 {
+			t.Errorf("episode %s must be detected even outside the sensitive window", name)
+		} else {
+			t.Logf("episode %s detected at event %d: %s", name, idx, reason)
+		}
+	}
+}
+
+func TestEpisodeBNeedsTheSensitiveWindow(t *testing.T) {
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 0, episodeB, false); idx >= 0 {
+		t.Fatalf("episode B looks like human tapping, must not be detected outside the sensitive window (event %d): %s", idx, reason)
+	}
+	var s mediaKeyBurst
+	if _, idx := feedAll(&s, 0, episodeB, true); idx != 5 {
+		t.Fatalf("episode B must be detected at its 3rd release inside the sensitive window, got idx=%d", idx)
+	}
+}
+
+// The user's own deliberate fast triple tap (re-press gaps of 63 and 94ms) must not count outside the sensitive window.
+func TestDeliberateFastTappingIsNotAGlitch(t *testing.T) {
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 0, episodeC, false); idx >= 0 {
+		t.Fatalf("fast triple tap must not count as the glitch (event %d): %s", idx, reason)
+	}
+}
+
+// The single short pair seen right after resets must never be enough, not even in the sensitive window.
+func TestPostResetPhantomPairIsHarmless(t *testing.T) {
+	for _, evs := range [][]razerTestEvent{alternating(0, 15), alternating(0, 32), alternating(0, 47)} {
+		var b mediaKeyBurst
+		if reason, idx := feedAll(&b, 0, evs, true); idx >= 0 {
+			t.Fatalf("a single phantom pair must not count as the glitch (event %d): %s", idx, reason)
 		}
 	}
 }
@@ -154,6 +189,23 @@ func TestTraceString(t *testing.T) {
 	}
 	if !strings.Contains(c.traceString(), "+5 more events not traced") {
 		t.Fatalf("expected the overflow note, got %q", c.traceString())
+	}
+}
+
+func TestRazerSensitiveWindow(t *testing.T) {
+	razerSensitiveUntilUnixNano.Store(0)
+	t.Cleanup(func() { razerSensitiveUntilUnixNano.Store(0) })
+
+	if razerSensitiveNow() {
+		t.Fatal("must not be sensitive before anything armed it")
+	}
+	armRazerSensitiveWindow(time.Hour, "test")
+	if !razerSensitiveNow() {
+		t.Fatal("must be sensitive right after arming")
+	}
+	armRazerSensitiveWindow(-time.Second, "test") // a window that already ended
+	if razerSensitiveNow() {
+		t.Fatal("an already-expired window must not count as sensitive")
 	}
 }
 
