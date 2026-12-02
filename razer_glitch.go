@@ -160,9 +160,11 @@ type mediaKeyBurst struct {
 	rapidRepresses int
 
 	// pairs counts completed presses (a key-up right after a key-down); shortPresses those of them that lasted at most
-	// razerGlitchShortPressMax.
+	// razerGlitchShortPressMax, measured from the press's FIRST key-down (pressStartMs), not from the last autorepeat
+	// down: releasing a held key comes ~0-16ms after its last autorepeat down, which is not a short press.
 	pairs        int
 	shortPresses int
+	pressStartMs uint32
 
 	trace  [razerGlitchTraceMaxEvents]razerTraceEvent
 	traced int
@@ -197,9 +199,12 @@ func (b *mediaKeyBurst) feed(tMs uint32, isDown bool) {
 		}
 	} else if b.lastDown {
 		b.pairs++
-		if razerMsGap(tMs, b.lastMs) <= razerGlitchShortPressMax {
+		if razerMsGap(tMs, b.pressStartMs) <= razerGlitchShortPressMax {
 			b.shortPresses++
 		}
+	}
+	if isDown && (b.events() == 0 || !b.lastDown) {
+		b.pressStartMs = tMs // a press starts at its first down; autorepeat downs (previous event also a down) don't restart it
 	}
 	if b.traced < len(b.trace) {
 		b.trace[b.traced] = razerTraceEvent{offsetMs: tMs - b.startedMs, down: isDown}

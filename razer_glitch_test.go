@@ -99,6 +99,28 @@ func TestShortPressesAreAGlitch(t *testing.T) {
 	}
 }
 
+// Releasing a held key comes ~0-16ms after its last autorepeat down; that must not count as a short press. This is the
+// user's real hold, release, wait <1s, hold, release sequence that wrongly triggered a reset.
+func TestReleasingAHeldKeyIsNotAShortPress(t *testing.T) {
+	evs := holdEvents(516, 1125)
+	evs = append(evs, razerTestEvent{atMs: evs[len(evs)-1].atMs + 16, down: false})
+	second := uint32(750) + evs[len(evs)-1].atMs
+	for _, e := range holdEvents(500, 1250) {
+		evs = append(evs, razerTestEvent{atMs: second + e.atMs, down: true})
+	}
+	evs = append(evs, razerTestEvent{atMs: evs[len(evs)-1].atMs, down: false}) // released in the same hook tick as the last repeat
+
+	for _, sensitive := range []bool{false, true} {
+		var b mediaKeyBurst
+		if reason, idx := feedAll(&b, 1000, evs, sensitive); idx >= 0 {
+			t.Fatalf("holding, releasing and holding again must not count as the glitch (sensitive=%v, event %d): %s", sensitive, idx, reason)
+		}
+		if b.shortPresses != 0 {
+			t.Fatalf("a release after autorepeat downs must not be a short press, got %d (sensitive=%v)", b.shortPresses, sensitive)
+		}
+	}
+}
+
 func TestRapidRepressesAreAGlitch(t *testing.T) {
 	var b mediaKeyBurst
 	reason, idx := feedAll(&b, 0, alternating(0, 40, 70, 150, 180, 400), false)
