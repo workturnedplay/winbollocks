@@ -4765,7 +4765,8 @@ const (
 //
 // What is refused depends on kind: move/resize are refused on every explorer
 // desktop-host or taskbar window, but z-order gestures are refused only on the
-// desktop hosts. The taskbar is deliberately allowed for send-to-back: with
+// desktop hosts and on the shell's flyout hosts (Start menu, Search, ..., see
+// isShellExperienceHostWindow). The taskbar is deliberately allowed for send-to-back: with
 // auto-hide on it can sit over the current window, and sending it to the back
 // is useful.
 //
@@ -4782,6 +4783,9 @@ func gestureRefusalReason(hwnd windows.Handle, kind gestureKind) string {
 	case gestureKindZOrder:
 		if isDesktopHostWindow(hwnd) {
 			return "explorer's desktop windows are never sent to back or restored"
+		}
+		if isShellExperienceHostWindow(hwnd) {
+			return "the Start menu/Search/flyout windows are never sent to back or restored (that can leave them stuck behind other windows or minimized)"
 		}
 	}
 	if bypassGesturesWhenFullscreen.Load() && isWindowFullscreenOnMonitor(hwnd) {

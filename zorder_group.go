@@ -174,6 +174,44 @@ func isExplorerShellSurface(hwnd windows.Handle) bool {
 	return isExplorerWindowOfClass(hwnd, shellSurfaceClasses...)
 }
 
+// coreWindowClassName is the class of the top-level windows the shell's
+// "experience host" processes (Start menu, Search, quick settings, ...) show.
+const coreWindowClassName = "Windows.UI.Core.CoreWindow"
+
+// shellExperienceHostExeNames are the (case-insensitive) exe base names of the
+// shell's flyout hosts. Their windows are transient, usually topmost
+// (HWND_BOTTOM strips that, like for the taskbar, see insertAfterForRaise) and
+// can't be brought back once minimized, so they must never be sent to the back,
+// restored or minimized by us.
+var shellExperienceHostExeNames = []string{
+	"StartMenuExperienceHost.exe",
+	"SearchHost.exe",
+	"SearchApp.exe",
+	"ShellExperienceHost.exe",
+	"TextInputHost.exe",
+	"Widgets.exe",
+	"WidgetBoard.exe",
+	"LockApp.exe",
+}
+
+// isShellExperienceHostWindow reports whether hwnd is a window of one of the
+// shell's flyout hosts (Start menu, Search, quick settings, ...): either a
+// top-level CoreWindow, or any window of a process in shellExperienceHostExeNames.
+// A failed class or process lookup is treated as "no".
+func isShellExperienceHostWindow(hwnd windows.Handle) bool {
+	if class, res := wincoe.GetClassName(hwnd); res.Succeeded() && class == coreWindowClassName {
+		return true
+	}
+	pid := getWindowPID(hwnd)
+	if pid == 0 {
+		return false
+	}
+	exe := getProcessNameFast(pid)
+	return slices.ContainsFunc(shellExperienceHostExeNames, func(known string) bool {
+		return strings.EqualFold(exe, known)
+	})
+}
+
 // isExplorerWindowOfClass reports whether hwnd's class is one of classes AND it
 // belongs to explorer.exe (class names alone are not enough, see
 // isDesktopHostWindow's doc comment). A failed class or process lookup is
@@ -282,6 +320,10 @@ func verifySentToBackOrMinimize(target windows.Handle) {
 	logf("WARNING: HWND=0x%X could not be sent to the very back by any known method: %v | %s", target, err, describeWindow(target))
 	if isExplorerShellSurface(target) {
 		logf("verifySentToBackOrMinimize: not minimizing HWND=0x%X: it's an explorer desktop/taskbar window, which must never be minimized (explorer probably re-raised it)", target)
+		return
+	}
+	if isShellExperienceHostWindow(target) {
+		logf("verifySentToBackOrMinimize: not minimizing HWND=0x%X: it's one of the shell's flyout hosts (Start menu, Search, ...), which can't be restored once minimized(except by doing `taskkill /f /im StartMenuExperienceHost.exe`) | %s", target, describeWindow(target))
 		return
 	}
 	if !minimizeWhenCantSendToBack.Load() {
