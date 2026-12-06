@@ -297,7 +297,8 @@ const (
 	MENU_TOGGLE_SYNC_MOVE                          = 27
 	MENU_TOGGLE_ASYNC_FLOW_CONTROL                 = 28
 	MENU_TOGGLE_PAINT_GATE                         = 29
-	MENU_TOGGLE_RAZER_GLITCH_FIX                   = 30
+	MENU_TOGGLE_RAZER_GLITCH_DETECT                = 30
+	MENU_TOGGLE_RAZER_GLITCH_RESET                 = 31
 )
 
 const (
@@ -3003,7 +3004,8 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("virtualizationDetectionEnabled", &virtualizationDetectionEnabled),
 	atomicBoolSetting("snapToEdgesEnabled", &snapToEdgesEnabled),
 	atomicBoolSetting("minimizeWhenCantSendToBack", &minimizeWhenCantSendToBack),
-	atomicBoolSetting("razerGlitchFixEnabled", &razerGlitchFixEnabled),
+	atomicBoolSetting("razerGlitchFixEnabled", &razerGlitchDetectEnabled), // key kept from before the detect/reset split, see razerGlitchDetectEnabled's doc comment
+	atomicBoolSetting("razerGlitchResetEnabled", &razerGlitchResetEnabled),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -7758,8 +7760,11 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 					MENU_TOGGLE_DISABLE_FILE_LOGGING, noFileLogText)
 			}
 
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_FIX,
-				razerGlitchFixMenuText(), razerGlitchFixEnabled.Load(), false)
+			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_DETECT,
+				razerGlitchDetectMenuText(), razerGlitchDetectEnabled.Load(), false)
+
+			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_RESET,
+				razerGlitchResetMenuText(), razerGlitchResetEnabled.Load(), !razerGlitchDetectEnabled.Load())
 
 			{
 				// Read-only diagnostic row, grayed/disabled so it can never
@@ -7973,9 +7978,13 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 			case MENU_TOGGLE_DISABLE_FILE_LOGGING:
 				toggleAndPersist(&disableFileLogging)
 
-			case MENU_TOGGLE_RAZER_GLITCH_FIX:
-				toggleAndPersist(&razerGlitchFixEnabled)
-				logRazerGlitchFixState("was enabled via the systray")
+			case MENU_TOGGLE_RAZER_GLITCH_DETECT:
+				toggleAndPersist(&razerGlitchDetectEnabled)
+				logRazerGlitchFixState("was changed via the systray")
+
+			case MENU_TOGGLE_RAZER_GLITCH_RESET:
+				toggleAndPersist(&razerGlitchResetEnabled)
+				logRazerGlitchFixState("was changed via the systray")
 
 			case MENU_EXIT:
 				//procUnhookWindowsHookEx.Call(uintptr(mouseHook))
@@ -9081,6 +9090,7 @@ func init() {
 	bypassGesturesWhenFullscreen.Store(false) // default off; opt-in
 	snapToEdgesEnabled.Store(true)            // default on actually
 	minimizeWhenCantSendToBack.Store(true)    // default on; only ever triggers after every z-order stage failed for a window
+	razerGlitchResetEnabled.Store(true)       // default on; only matters while razerGlitchDetectEnabled is on, and keeps the pre-split behavior (detect implied reset) for old settings files
 	disableFileLogging.Store(false)           // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
 	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment

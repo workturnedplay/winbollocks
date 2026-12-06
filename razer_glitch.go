@@ -115,9 +115,15 @@ const (
 // Static assertion: the reset limiter below needs at least one slot.
 var _ = [razerGlitchStormMaxResets - 1]struct{}{}
 
-// razerGlitchFixEnabled gates the whole feature. Default false (zero value): the VID/PID above is specific to one
-// keyboard model. Toggleable via systray; persisted like every other systray toggle (see persistedSettings).
-var razerGlitchFixEnabled atomic.Bool
+// razerGlitchDetectEnabled gates the whole feature (watching the media keys, logging the glitch). Default false (zero value): the VID/PID above is specific to one
+// keyboard model. Toggleable via systray; persisted like every other systray toggle (see persistedSettings), under the
+// key "razerGlitchFixEnabled": that's its name from before the feature was split into detect and reset, kept so an existing settings file keeps its meaning.
+var razerGlitchDetectEnabled atomic.Bool
+
+// razerGlitchResetEnabled gates the reaction to a detected glitch: restarting the keyboard. Only consulted while razerGlitchDetectEnabled is on
+// (the systray item is greyed out otherwise). Defaults to true (set in main.go's init()), which also preserves the old behavior for a settings
+// file that predates this flag. Off means the glitch is only logged. Toggleable via systray; persisted like every other systray toggle.
+var razerGlitchResetEnabled atomic.Bool
 
 var (
 	// razerGlitchResetInFlight is true while a recovery goroutine runs, so there is never more than one.
@@ -355,7 +361,7 @@ const (
 func onPowerBroadcast(wParam uintptr) {
 	switch wParam {
 	case pbtAPMResumeSuspend, pbtAPMResumeAutomatic:
-		if razerGlitchFixEnabled.Load() {
+		if razerGlitchDetectEnabled.Load() {
 			armRazerSensitiveWindow(razerGlitchSensitiveAfterResume, "resumed from sleep")
 		}
 	}
@@ -392,7 +398,7 @@ func sweepEndedRazerBursts(nowMs uint32) {
 // or alters anything, and costs one atomic load for every key while the feature is off, and (on top of that) an epoch
 // check and a sweep over a handful of small structs while it's on.
 func observeRazerGlitchKey(vk uint32, wParam uintptr, eventTimeMs uint32) {
-	if !razerGlitchFixEnabled.Load() {
+	if !razerGlitchDetectEnabled.Load() {
 		return
 	}
 	// Injected events are deliberately NOT ignored: this keyboard's media keys arrive injected (flags 0x11/0x91).
@@ -428,6 +434,11 @@ func observeRazerGlitchKey(vk uint32, wParam uintptr, eventTimeMs uint32) {
 // onRazerGlitchDetected runs on the hook thread: it only decides whether to react and, if so, hands the actual (slow)
 // work to a goroutine.
 func onRazerGlitchDetected(summary string) {
+	if !razerGlitchResetEnabled.Load() {
+		// Detect-only mode: the burst was already cleared by observeRazerGlitchKey, so this is logged once per detected burst, not repeatedly.
+		logf("Razer keyboard glitch detected (%s) but resetting the keyboard is turned off in the systray; not resetting", summary)
+		return
+	}
 	if !razerGlitchResetInFlight.CompareAndSwap(false, true) {
 		if rateLimitedLogDue(&lastRazerGlitchSuppressedLogTime, time.Second) {
 			logf("Razer glitch watcher: glitch seen again (%s) while a reset is still in progress; ignoring (log rate-limited to 1/sec)", summary)
@@ -532,7 +543,11 @@ func resetRazerKeyboard() error {
 // logRazerGlitchFixState logs what the feature will do, and warns (log + tray) when it can only detect, not reset.
 // when is only used in the messages.
 func logRazerGlitchFixState(when string) {
-	if !razerGlitchFixEnabled.Load() {
+	if !razerGlitchDetectEnabled.Load() {
+		return
+	}
+	if !razerGlitchResetEnabled.Load() {
+		logf("Razer keyboard glitch detection %s: watching media keys for the glitch's signature, but resetting the keyboard is turned off, so a glitch will only be logged", when)
 		return
 	}
 	if isAdmin {
@@ -543,11 +558,16 @@ func logRazerGlitchFixState(when string) {
 	showTrayInfo(selfName, "Razer glitch fix is on but not running as Administrator: it can only detect the glitch, not reset the keyboard.")
 }
 
-// razerGlitchFixMenuText is the systray item's text.
-func razerGlitchFixMenuText() string {
-	text := fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and reset the keyboard when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses; %d+ taps incl. %d+ under %v within %v of a reset or %v of a resume; or held without any release for %v+)",
+// razerGlitchDetectMenuText is the detection systray item's text.
+func razerGlitchDetectMenuText() string {
+	return fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and log it when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses; %d+ taps incl. %d+ under %v within %v of a reset or %v of a resume; or held without any release for %v+)",
 		razerVendorProductID, razerGlitchMinShortPresses, razerGlitchShortPressMax, razerGlitchMinRapidRepresses, razerGlitchRepressMaxGap,
 		razerGlitchSensitiveMinPairs, razerGlitchSensitiveMinShortPresses, razerGlitchShortPressMax, razerGlitchSensitiveAfterReset, razerGlitchSensitiveAfterResume, razerGlitchSustainedFor)
+}
+
+// razerGlitchResetMenuText is the reset systray item's text; the item is greyed out while detection is off.
+func razerGlitchResetMenuText() string {
+	text := "Also reset (restart) the Razer keyboard when the glitch is detected (off = only log it)"
 	if !isAdmin {
 		text += " (you're not elevated: it can only detect and log it, resetting needs Administrator rights)"
 	}

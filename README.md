@@ -52,7 +52,7 @@ The following behaviors are implemented:
 
 **5b. Razer keyboard media-key glitch fixer (optional, off by default)**
 
-* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in the systray, `winbollocks` passively watches the media keys for the glitch's signature, ie. presses too short for a finger, or a key released and pressed again within milliseconds (and, for a while after a keyboard reset or a resume from sleep, several taps in a row, some of them too short for a finger), it never swallows them and restarts the keyboard device, like `devcon restart` does. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
+* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in the systray, `winbollocks` passively watches the media keys for the glitch's signature, ie. presses too short for a finger, or a key released and pressed again within milliseconds (and, for a while after a keyboard reset or a resume from sleep, several taps in a row, some of them too short for a finger), it never swallows them and restarts the keyboard device, like `devcon restart` does. Restarting is a separate systray option (on by default, greyed out while watching is off), so you can also just watch and log the glitch without ever resetting the keyboard. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
 
 **6. Missed Gesture Recovery**
 
@@ -76,7 +76,8 @@ Right-clicking the `winbollocks` icon in the system tray provides a massive list
 | **Require WinKey Held** | Instantly stops any active move or resize gesture if the Windows key is released mid-action. |
 | **Immediate Overlay Repaint** | Forces the resize overlay to repaint synchronously, preventing freezes during rapid resizing. |
 | **Missed Gesture Recovery** | Arms the recovery system to catch gestures lost to Admin windows. |
-| **Razer glitch fix** | Watches the media keys for the Razer keyboard glitch's signature and resets the keyboard when detected (also again if it comes back); the reset needs Administrator rights. |
+| **Razer glitch detection** | Watches the media keys for the Razer keyboard glitch's signature and logs it when detected. |
+| **Razer glitch reset** | (Needs the detection option on.) Also resets the keyboard when the glitch is detected (also again if it comes back); the reset needs Administrator rights. Off = only log it. |
 | **Diagnostic Input State** | A read-only menu item showing exactly what modifier keys the app currently thinks are held down. |
 
 ---
