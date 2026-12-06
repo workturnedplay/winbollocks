@@ -52,7 +52,7 @@ The following behaviors are implemented:
 
 **5b. Razer keyboard media-key glitch fixer (optional, off by default)**
 
-* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in the systray, `winbollocks` passively watches the media keys for the glitch's signature, ie. presses too short for a finger, or a key released and pressed again within milliseconds (and, for a while after a keyboard reset or a resume from sleep, several quick taps in a row), it never swallows them and restarts the keyboard device, like `devcon restart` does. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
+* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in the systray, `winbollocks` passively watches the media keys for the glitch's signature, ie. presses too short for a finger, or a key released and pressed again within milliseconds (and, for a while after a keyboard reset or a resume from sleep, several taps in a row, some of them too short for a finger), it never swallows them and restarts the keyboard device, like `devcon restart` does. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
 
 **6. Missed Gesture Recovery**
 

@@ -41,12 +41,19 @@ import (
 // "N events in a short window" (fine for a program that exits after 10 seconds, not for non-stop monitoring: simply
 // holding a key for 0.7s already produces that many events), it looks for things a held or tapped key doesn't do,
 // see mediaKeyBurst.glitchReason. Observed so far: the glitch comes as short, irregular bursts of ~6 events within
-// ~0.7s rather than as sustained spam, as strictly alternating down/up pairs (a held key sends only downs), and it can
+// ~0.7s rather than as sustained spam, as strictly alternating down/up pairs (a held key sends only downs, except
+// this keyboard's capacitive volume buttons, which when held or tapped fast ALSO send alternating down/up pairs
+//  at ~5-8Hz, see TestLegitCapacitiveVolumeBursts), and it can
 // come right back after a reset or a resume from sleep. The keyboard's media keys arrive here as INJECTED events
 // (flags 0x11/0x91, presumably re-injected by Razer's software), so injected events must NOT be ignored. Tune the
 // constants below from the logged burst traces.
 
 const (
+	// razerHookTick is the granularity of the hook's event timestamps (KBDLLHOOKSTRUCT.Time ticks in ~15.6ms steps, so
+	// measured durations/gaps come out as 0, 15/16, 31/32, 47, 62, ...). The glitch's implausible presses/re-presses are
+	// exactly 1 tick; this keyboard's own capacitive volume buttons, held or tapped, measured 2+ ticks (31ms and up).
+	razerHookTick = 16 * time.Millisecond
+
 	// razerVendorProductID is matched (case-insensitively) against device instance IDs.
 	razerVendorProductID = "VID_1532&PID_0109"
 
@@ -59,22 +66,31 @@ const (
 	// right before it is a "rapid re-press" (the glitch's contact-bounce-like flicker); a human releasing and pressing
 	// the same media key again that fast is very unlikely (deliberate fast tapping was measured at 63ms and up), and a
 	// held key has no key-ups at all. This many of them within one burst count as the glitch.
-	razerGlitchRepressMaxGap     = 50 * time.Millisecond
+	// UPDATE: this used to be 50ms, which wrongly flagged the capacitive volume buttons (a held one sends repeated down/up pairs,
+	// with 31-62ms gaps measured), so now only a gap of a single hook tick counts, and only if such re-presses are at
+	// least half of the burst's re-presses (see atLeastHalf).
+	razerGlitchRepressMaxGap     = razerHookTick
 	razerGlitchMinRapidRepresses = 2
 
 	// razerGlitchShortPressMax/razerGlitchMinShortPresses: a key-up within razerGlitchShortPressMax of its own key-down
 	// is a press too short for a finger. The hook's timestamps tick in ~15.6ms steps, so the 15-16ms presses in the
 	// glitch's bursts really mean "under ~31ms", while the shortest human tap measured was 63ms. This many of them within
 	// one burst count as the glitch.
-	razerGlitchShortPressMax   = 35 * time.Millisecond
+	// UPDATE: this used to be 35ms, which also counted 2-tick (31ms) presses that the capacitive volume buttons produce
+	// legitimately; now only 1-tick presses count, and only if they are at least half of the burst's completed presses.
+	razerGlitchShortPressMax   = razerHookTick
 	razerGlitchMinShortPresses = 2
 
 	// razerGlitchSensitiveMinPairs: while "sensitive" (shortly after a keyboard reset or a resume from sleep, which is when
 	// the glitch was observed to come, sometimes with ordinary-looking timing), this many press+release pairs within one
 	// burst count as the glitch. A human can do that on purpose (skipping tracks), hence only in the sensitive window.
-	razerGlitchSensitiveMinPairs    = 3
-	razerGlitchSensitiveAfterReset  = 5 * time.Second
-	razerGlitchSensitiveAfterResume = 30 * time.Second
+	// UPDATE: that ordinary-looking timing is indistinguishable from the user fast-tapping or holding a capacitive volume
+	// button, and it made every false reset arm this window and cause more resets (a cascade, seen in the 2026-12-06 log),
+	// so at least razerGlitchSensitiveMinShortPresses of those pairs must ALSO be too-short presses.
+	razerGlitchSensitiveMinPairs        = 3
+	razerGlitchSensitiveMinShortPresses = 1
+	razerGlitchSensitiveAfterReset      = 5 * time.Second
+	razerGlitchSensitiveAfterResume     = 30 * time.Second
 
 	// razerGlitchSustainedFor/razerGlitchMinEvents: a burst without any key-up (what a held key looks like, and what a
 	// "stuck down" key would look like) this long, with at least this many events, counts as the glitch too.
@@ -159,6 +175,9 @@ type mediaKeyBurst struct {
 	// rapidRepresses counts key-downs that came within razerGlitchRepressMaxGap of the key-up right before them.
 	rapidRepresses int
 
+	// represses counts ALL key-downs that came right after a key-up (any gap), rapidRepresses' denominator, see atLeastHalf.
+	represses int
+
 	// pairs counts completed presses (a key-up right after a key-down); shortPresses those of them that lasted at most
 	// razerGlitchShortPressMax, measured from the press's FIRST key-down (pressStartMs), not from the last autorepeat
 	// down: releasing a held key comes ~0-16ms after its last autorepeat down, which is not a short press.
@@ -178,6 +197,13 @@ func razerMsGap(laterMs, earlierMs uint32) time.Duration {
 	return time.Duration(laterMs-earlierMs) * time.Millisecond
 }
 
+// atLeastHalf reports whether part is at least half of whole. The glitch signatures (too-short presses, rapid
+// re-presses) must dominate a burst, so that a long legit burst (eg. a held capacitive volume button) with a stray jitter
+// or two in it isn't mistaken for the glitch.
+func atLeastHalf(part, whole int) bool {
+	return part*2 >= whole
+}
+
 func (b *mediaKeyBurst) duration() time.Duration { return razerMsGap(b.lastMs, b.startedMs) }
 
 // endedBefore reports whether the burst is over by the time of an event at tMs (too long since its last event).
@@ -194,8 +220,11 @@ func (b *mediaKeyBurst) feed(tMs uint32, isDown bool) {
 	if b.events() == 0 {
 		b.startedMs = tMs
 	} else if isDown {
-		if !b.lastDown && razerMsGap(tMs, b.lastMs) <= razerGlitchRepressMaxGap {
-			b.rapidRepresses++ // the previous event was a key-up, just a moment ago
+		if !b.lastDown {
+			b.represses++
+			if razerMsGap(tMs, b.lastMs) <= razerGlitchRepressMaxGap {
+				b.rapidRepresses++ // the previous event was a key-up, just a moment ago
+			}
 		}
 	} else if b.lastDown {
 		b.pairs++
@@ -222,14 +251,14 @@ func (b *mediaKeyBurst) feed(tMs uint32, isDown bool) {
 // glitchReason reports whether the burst is something a held or tapped key doesn't do, and why. sensitive is
 // whether we're shortly after a keyboard reset/resume, see razerGlitchSensitiveMinPairs.
 func (b *mediaKeyBurst) glitchReason(sensitive bool) (reason string, isGlitch bool) {
-	if b.shortPresses >= razerGlitchMinShortPresses {
+	if b.shortPresses >= razerGlitchMinShortPresses && atLeastHalf(b.shortPresses, b.pairs) {
 		return fmt.Sprintf("%d implausibly short key presses (released within %v of being pressed)", b.shortPresses, razerGlitchShortPressMax), true
 	}
-	if b.rapidRepresses >= razerGlitchMinRapidRepresses {
+	if b.rapidRepresses >= razerGlitchMinRapidRepresses && atLeastHalf(b.rapidRepresses, b.represses) {
 		return fmt.Sprintf("%d rapid re-presses (pressed again within %v of being released)", b.rapidRepresses, razerGlitchRepressMaxGap), true
 	}
-	if sensitive && b.pairs >= razerGlitchSensitiveMinPairs {
-		return fmt.Sprintf("%d press+release pairs in one burst shortly after a keyboard reset/resume", b.pairs), true
+	if sensitive && b.pairs >= razerGlitchSensitiveMinPairs && b.shortPresses >= razerGlitchSensitiveMinShortPresses {
+		return fmt.Sprintf("%d press+release pairs (%d of them too short) in one burst shortly after a keyboard reset/resume", b.pairs, b.shortPresses), true
 	}
 	if b.ups == 0 && b.events() >= razerGlitchMinEvents && b.duration() >= razerGlitchSustainedFor {
 		return fmt.Sprintf("a burst without any key-up lasting %.1fs (a held key would have been released by now)", b.duration().Seconds()), true
@@ -263,8 +292,8 @@ func (b *mediaKeyBurst) describe() string {
 	if secs := dur.Seconds(); secs > 0 {
 		rate = float64(b.events()) / secs
 	}
-	return fmt.Sprintf("%d downs + %d ups = %d events over %.2fs (%.1f events/s), %d rapid re-press(es), %d short press(es); trace: %s",
-		b.downs, b.ups, b.events(), dur.Seconds(), rate, b.rapidRepresses, b.shortPresses, b.traceString())
+	return fmt.Sprintf("%d downs + %d ups = %d events over %.2fs (%.1f events/s), %d rapid re-press(es) of %d, %d short press(es) of %d pair(s); trace: %s",
+		b.downs, b.ups, b.events(), dur.Seconds(), rate, b.rapidRepresses, b.represses, b.shortPresses, b.pairs, b.traceString())
 }
 
 // razerResetLimiter allows at most razerGlitchStormMaxResets reset attempts per razerGlitchStormWindow (sliding).
@@ -507,7 +536,7 @@ func logRazerGlitchFixState(when string) {
 		return
 	}
 	if isAdmin {
-		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (too-short presses, rapid re-presses, several quick taps right after a reset/resume, or a long burst without any key-up), will reset the keyboard if it happens", when)
+		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (too-short presses, rapid re-presses, several taps, some too short, right after a reset/resume, or a long burst without any key-up), will reset the keyboard if it happens", when)
 		return
 	}
 	logf("Razer keyboard glitch fix %s but %s isn't running as Administrator: a glitch will be detected and logged but the keyboard can't be reset (use runasadmin.bat)", when, selfName)
@@ -516,9 +545,9 @@ func logRazerGlitchFixState(when string) {
 
 // razerGlitchFixMenuText is the systray item's text.
 func razerGlitchFixMenuText() string {
-	text := fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and reset the keyboard when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst; %d+ quick taps within %v of a reset or %v of a resume; or held without any release for %v+)",
+	text := fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and reset the keyboard when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses; %d+ taps incl. %d+ under %v within %v of a reset or %v of a resume; or held without any release for %v+)",
 		razerVendorProductID, razerGlitchMinShortPresses, razerGlitchShortPressMax, razerGlitchMinRapidRepresses, razerGlitchRepressMaxGap,
-		razerGlitchSensitiveMinPairs, razerGlitchSensitiveAfterReset, razerGlitchSensitiveAfterResume, razerGlitchSustainedFor)
+		razerGlitchSensitiveMinPairs, razerGlitchSensitiveMinShortPresses, razerGlitchShortPressMax, razerGlitchSensitiveAfterReset, razerGlitchSensitiveAfterResume, razerGlitchSustainedFor)
 	if !isAdmin {
 		text += " (you're not elevated: it can only detect and log it, resetting needs Administrator rights)"
 	}

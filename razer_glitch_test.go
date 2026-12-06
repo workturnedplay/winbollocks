@@ -123,7 +123,7 @@ func TestReleasingAHeldKeyIsNotAShortPress(t *testing.T) {
 
 func TestRapidRepressesAreAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	reason, idx := feedAll(&b, 0, alternating(0, 40, 70, 150, 180, 400), false)
+	reason, idx := feedAll(&b, 0, alternating(0, 40, 56, 150, 166, 400), false)
 	if idx < 0 || !strings.Contains(reason, "rapid re-presses") {
 		t.Fatalf("repeated release+press within %v must count as the glitch, got idx=%d reason=%q", razerGlitchRepressMaxGap, idx, reason)
 	}
@@ -140,14 +140,67 @@ func TestObservedGlitchEpisodes(t *testing.T) {
 	}
 }
 
-func TestEpisodeBNeedsTheSensitiveWindow(t *testing.T) {
+// Episode B looked exactly like a human tapping (and like the capacitive volume buttons' hold-repeat), so it can no longer be
+// detected anywhere without resetting the keyboard on legit use.
+func TestEpisodeBIsIndistinguishableFromTapping(t *testing.T) {
+	for _, sensitive := range []bool{false, true} {
+		var b mediaKeyBurst
+		if reason, idx := feedAll(&b, 0, episodeB, sensitive); idx >= 0 {
+			t.Fatalf("episode B looks like human tapping, must not be detected (sensitive=%v, event %d): %s", sensitive, idx, reason)
+		}
+	}
+}
+
+// Real bursts from the 2026-12-06 log, produced by holding/tapping the capacitive volume buttons: they send repeated
+// down/up pairs, with gaps of 31-62ms and presses of 31ms and up. None may ever count as the glitch.
+var legitCapacitiveEpisodes = map[string][]razerTestEvent{
+	"VOLUME_UP 19:32:13":   alternating(0, 250, 375, 531, 656, 765, 859, 984, 1062, 1156, 1234, 1328, 1421, 1484),
+	"VOLUME_DOWN 19:37:24": alternating(0, 266, 313, 485, 547, 657, 750, 844, 907, 1000, 1032),
+	"VOLUME_DOWN 19:37:40": alternating(0, 31, 141, 203, 344, 391, 531, 625, 766, 813, 938, 1016, 1125, 1188),
+	"VOLUME_UP 19:37:41":   alternating(0, 140, 203, 312, 390, 484, 562, 656, 750, 828, 921, 1015),
+	"VOLUME_DOWN 19:37:43": alternating(0, 94, 172, 266, 344, 406, 531, 641),
+	"VOLUME_UP 19:37:44":   alternating(0, 125, 156, 281, 343, 437, 531, 656, 703),
+	"VOLUME_DOWN 19:37:46": alternating(0, 125, 218, 312, 406, 500),
+}
+
+func TestLegitCapacitiveVolumeBurstsAreNotAGlitch(t *testing.T) {
+	for name, evs := range legitCapacitiveEpisodes {
+		for _, sensitive := range []bool{false, true} {
+			var b mediaKeyBurst
+			if reason, idx := feedAll(&b, 123456, evs, sensitive); idx >= 0 {
+				t.Errorf("legit burst %q must not count as the glitch (sensitive=%v, event %d): %s", name, sensitive, idx, reason)
+			}
+		}
+	}
+}
+
+func TestSensitiveWindowNeedsAShortPress(t *testing.T) {
+	evs := alternating(0, 125, 218, 234, 406, 500) // 3 pairs, one of them 16ms
 	var b mediaKeyBurst
-	if reason, idx := feedAll(&b, 0, episodeB, false); idx >= 0 {
-		t.Fatalf("episode B looks like human tapping, must not be detected outside the sensitive window (event %d): %s", idx, reason)
+	if reason, idx := feedAll(&b, 0, evs, false); idx >= 0 {
+		t.Fatalf("a single short press must not count outside the sensitive window (event %d): %s", idx, reason)
 	}
 	var s mediaKeyBurst
-	if _, idx := feedAll(&s, 0, episodeB, true); idx != 5 {
-		t.Fatalf("episode B must be detected at its 3rd release inside the sensitive window, got idx=%d", idx)
+	if _, idx := feedAll(&s, 0, evs, true); idx != 5 {
+		t.Fatalf("3 pairs incl. a short press must count inside the sensitive window, got idx=%d", idx)
+	}
+}
+
+// A long legit burst with a couple of stray 1-tick presses must not count: the short presses must be at least half of the pairs.
+func TestStrayShortPressesInALongBurstAreNotAGlitch(t *testing.T) {
+	var evs []razerTestEvent
+	var at uint32
+	for i := 0; i < 10; i++ {
+		dur := uint32(94)
+		if i == 4 || i == 6 {
+			dur = 16
+		}
+		evs = append(evs, razerTestEvent{atMs: at, down: true}, razerTestEvent{atMs: at + dur, down: false})
+		at += dur + 94
+	}
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 1000, evs, false); idx >= 0 {
+		t.Fatalf("2 stray short presses among 10 must not count (event %d): %s", idx, reason)
 	}
 }
 
