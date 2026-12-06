@@ -3004,7 +3004,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("virtualizationDetectionEnabled", &virtualizationDetectionEnabled),
 	atomicBoolSetting("snapToEdgesEnabled", &snapToEdgesEnabled),
 	atomicBoolSetting("minimizeWhenCantSendToBack", &minimizeWhenCantSendToBack),
-	atomicBoolSetting("razerGlitchFixEnabled", &razerGlitchDetectEnabled), // key kept from before the detect/reset split, see razerGlitchDetectEnabled's doc comment
+	atomicBoolSetting("razerGlitchDetectEnabled", &razerGlitchDetectEnabled),
 	atomicBoolSetting("razerGlitchResetEnabled", &razerGlitchResetEnabled),
 	{
 		name: "disableFileLogging",
@@ -9090,7 +9090,7 @@ func init() {
 	bypassGesturesWhenFullscreen.Store(false) // default off; opt-in
 	snapToEdgesEnabled.Store(true)            // default on actually
 	minimizeWhenCantSendToBack.Store(true)    // default on; only ever triggers after every z-order stage failed for a window
-	razerGlitchResetEnabled.Store(true)       // default on; only matters while razerGlitchDetectEnabled is on, and keeps the pre-split behavior (detect implied reset) for old settings files
+	razerGlitchResetEnabled.Store(true)       // default on; only matters while razerGlitchDetectEnabled is on
 	disableFileLogging.Store(false)           // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
 	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment

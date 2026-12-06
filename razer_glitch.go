@@ -116,13 +116,12 @@ const (
 var _ = [razerGlitchStormMaxResets - 1]struct{}{}
 
 // razerGlitchDetectEnabled gates the whole feature (watching the media keys, logging the glitch). Default false (zero value): the VID/PID above is specific to one
-// keyboard model. Toggleable via systray; persisted like every other systray toggle (see persistedSettings), under the
-// key "razerGlitchFixEnabled": that's its name from before the feature was split into detect and reset, kept so an existing settings file keeps its meaning.
+// keyboard model. Toggleable via systray; persisted like every other systray toggle (see persistedSettings).
 var razerGlitchDetectEnabled atomic.Bool
 
 // razerGlitchResetEnabled gates the reaction to a detected glitch: restarting the keyboard. Only consulted while razerGlitchDetectEnabled is on
-// (the systray item is greyed out otherwise). Defaults to true (set in main.go's init()), which also preserves the old behavior for a settings
-// file that predates this flag. Off means the glitch is only logged. Toggleable via systray; persisted like every other systray toggle.
+// (the systray item is greyed out otherwise). Defaults to true (set in main.go's init()).
+// Off means the glitch is only logged. Toggleable via systray; persisted like every other systray toggle.
 var razerGlitchResetEnabled atomic.Bool
 
 var (
