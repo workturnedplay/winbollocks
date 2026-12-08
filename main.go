@@ -7337,10 +7337,6 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		}
 		return 0
 
-	case WM_POWERBROADCAST:
-		onPowerBroadcast(wParam)
-		return 1 // TRUE, as documented for the PBT_ notifications
-
 	case wincoe.WM_QUERYENDSESSION:
 		// system is asking permission to end session
 		logf("system is asking permission to end session")

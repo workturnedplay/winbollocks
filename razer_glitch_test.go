@@ -27,10 +27,10 @@ func alternating(offsetsMs ...uint32) []razerTestEvent {
 }
 
 // feedAll feeds evs (offset by base) and returns the first verdict, with the index of the event that caused it (-1 if none).
-func feedAll(b *mediaKeyBurst, base uint32, evs []razerTestEvent, sensitive bool) (reason string, idx int) {
+func feedAll(b *mediaKeyBurst, base uint32, evs []razerTestEvent) (reason string, idx int) {
 	for i, e := range evs {
 		b.feed(base+e.atMs, e.down)
-		if r, ok := b.glitchReason(sensitive); ok {
+		if r, ok := b.glitchReason(); ok {
 			return r, i
 		}
 	}
@@ -63,20 +63,16 @@ var (
 
 func TestShortHoldIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	if reason, idx := feedAll(&b, 1000, holdEvents(514, 3000), true); idx >= 0 {
+	if reason, idx := feedAll(&b, 1000, holdEvents(514, 3000)); idx >= 0 {
 		t.Fatalf("a 3s hold must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
-func TestVeryLongHoldCountsAsStuckKey(t *testing.T) {
+// A key held for a long time is not the glitch (the glitch comes as short alternating bursts, never as a sustained hold).
+func TestLongHoldIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	evs := holdEvents(514, 7000)
-	reason, idx := feedAll(&b, 1000, evs, false)
-	if idx < 0 {
-		t.Fatal("a 7s key-up-less burst must count as the glitch")
-	}
-	if evs[idx].atMs < uint32(razerGlitchSustainedFor/time.Millisecond) {
-		t.Fatalf("triggered too early, at +%dms: %s", evs[idx].atMs, reason)
+	if reason, idx := feedAll(&b, 1000, holdEvents(514, 7000)); idx >= 0 {
+		t.Fatalf("a 7s hold must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
@@ -86,14 +82,14 @@ func TestSlowTappingIsNotAGlitch(t *testing.T) {
 	for i := uint32(0); i < 40; i++ { // 40 taps, 250ms apart: 10s, 80 events, 40 ups
 		evs = append(evs, razerTestEvent{atMs: i * 250, down: true}, razerTestEvent{atMs: i*250 + 100, down: false})
 	}
-	if reason, idx := feedAll(&b, 5000, evs, false); idx >= 0 {
+	if reason, idx := feedAll(&b, 5000, evs); idx >= 0 {
 		t.Fatalf("tapping must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
 func TestShortPressesAreAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	reason, idx := feedAll(&b, 0, alternating(0, 16, 500, 516), false)
+	reason, idx := feedAll(&b, 0, alternating(0, 16, 500, 516))
 	if idx != 3 || !strings.Contains(reason, "short key presses") {
 		t.Fatalf("two 16ms presses must count as the glitch at the second release, got idx=%d reason=%q", idx, reason)
 	}
@@ -110,20 +106,18 @@ func TestReleasingAHeldKeyIsNotAShortPress(t *testing.T) {
 	}
 	evs = append(evs, razerTestEvent{atMs: evs[len(evs)-1].atMs, down: false}) // released in the same hook tick as the last repeat
 
-	for _, sensitive := range []bool{false, true} {
-		var b mediaKeyBurst
-		if reason, idx := feedAll(&b, 1000, evs, sensitive); idx >= 0 {
-			t.Fatalf("holding, releasing and holding again must not count as the glitch (sensitive=%v, event %d): %s", sensitive, idx, reason)
-		}
-		if b.shortPresses != 0 {
-			t.Fatalf("a release after autorepeat downs must not be a short press, got %d (sensitive=%v)", b.shortPresses, sensitive)
-		}
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 1000, evs); idx >= 0 {
+		t.Fatalf("holding, releasing and holding again must not count as the glitch (event %d): %s", idx, reason)
+	}
+	if b.shortPresses != 0 {
+		t.Fatalf("a release after autorepeat downs must not be a short press, got %d", b.shortPresses)
 	}
 }
 
 func TestRapidRepressesAreAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	reason, idx := feedAll(&b, 0, alternating(0, 40, 56, 150, 166, 400), false)
+	reason, idx := feedAll(&b, 0, alternating(0, 40, 56, 150, 166, 400))
 	if idx < 0 || !strings.Contains(reason, "rapid re-presses") {
 		t.Fatalf("repeated release+press within %v must count as the glitch, got idx=%d reason=%q", razerGlitchRepressMaxGap, idx, reason)
 	}
@@ -132,7 +126,7 @@ func TestRapidRepressesAreAGlitch(t *testing.T) {
 func TestObservedGlitchEpisodes(t *testing.T) {
 	for name, evs := range map[string][]razerTestEvent{"A": episodeA, "D": episodeD} {
 		var b mediaKeyBurst
-		if reason, idx := feedAll(&b, 123456, evs, false); idx < 0 {
+		if reason, idx := feedAll(&b, 123456, evs); idx < 0 {
 			t.Errorf("episode %s must be detected even outside the sensitive window", name)
 		} else {
 			t.Logf("episode %s detected at event %d: %s", name, idx, reason)
@@ -143,11 +137,9 @@ func TestObservedGlitchEpisodes(t *testing.T) {
 // Episode B looked exactly like a human tapping (and like the capacitive volume buttons' hold-repeat), so it can no longer be
 // detected anywhere without resetting the keyboard on legit use.
 func TestEpisodeBIsIndistinguishableFromTapping(t *testing.T) {
-	for _, sensitive := range []bool{false, true} {
-		var b mediaKeyBurst
-		if reason, idx := feedAll(&b, 0, episodeB, sensitive); idx >= 0 {
-			t.Fatalf("episode B looks like human tapping, must not be detected (sensitive=%v, event %d): %s", sensitive, idx, reason)
-		}
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 0, episodeB); idx >= 0 {
+		t.Fatalf("episode B looks like human tapping, must not be detected (event %d): %s", idx, reason)
 	}
 }
 
@@ -165,24 +157,10 @@ var legitCapacitiveEpisodes = map[string][]razerTestEvent{
 
 func TestLegitCapacitiveVolumeBurstsAreNotAGlitch(t *testing.T) {
 	for name, evs := range legitCapacitiveEpisodes {
-		for _, sensitive := range []bool{false, true} {
-			var b mediaKeyBurst
-			if reason, idx := feedAll(&b, 123456, evs, sensitive); idx >= 0 {
-				t.Errorf("legit burst %q must not count as the glitch (sensitive=%v, event %d): %s", name, sensitive, idx, reason)
-			}
+		var b mediaKeyBurst
+		if reason, idx := feedAll(&b, 123456, evs); idx >= 0 {
+			t.Errorf("legit burst %q must not count as the glitch (event %d): %s", name, idx, reason)
 		}
-	}
-}
-
-func TestSensitiveWindowNeedsAShortPress(t *testing.T) {
-	evs := alternating(0, 125, 218, 234, 406, 500) // 3 pairs, one of them 16ms
-	var b mediaKeyBurst
-	if reason, idx := feedAll(&b, 0, evs, false); idx >= 0 {
-		t.Fatalf("a single short press must not count outside the sensitive window (event %d): %s", idx, reason)
-	}
-	var s mediaKeyBurst
-	if _, idx := feedAll(&s, 0, evs, true); idx != 5 {
-		t.Fatalf("3 pairs incl. a short press must count inside the sensitive window, got idx=%d", idx)
 	}
 }
 
@@ -199,7 +177,7 @@ func TestStrayShortPressesInALongBurstAreNotAGlitch(t *testing.T) {
 		at += dur + 94
 	}
 	var b mediaKeyBurst
-	if reason, idx := feedAll(&b, 1000, evs, false); idx >= 0 {
+	if reason, idx := feedAll(&b, 1000, evs); idx >= 0 {
 		t.Fatalf("2 stray short presses among 10 must not count (event %d): %s", idx, reason)
 	}
 }
@@ -207,16 +185,16 @@ func TestStrayShortPressesInALongBurstAreNotAGlitch(t *testing.T) {
 // The user's own deliberate fast triple tap (re-press gaps of 63 and 94ms) must not count outside the sensitive window.
 func TestDeliberateFastTappingIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
-	if reason, idx := feedAll(&b, 0, episodeC, false); idx >= 0 {
+	if reason, idx := feedAll(&b, 0, episodeC); idx >= 0 {
 		t.Fatalf("fast triple tap must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
-// The single short pair seen right after resets must never be enough, not even in the sensitive window.
-func TestPostResetPhantomPairIsHarmless(t *testing.T) {
+// A single short pair (seen right after resets) must never be enough.
+func TestSinglePhantomPairIsHarmless(t *testing.T) {
 	for _, evs := range [][]razerTestEvent{alternating(0, 15), alternating(0, 32), alternating(0, 47)} {
 		var b mediaKeyBurst
-		if reason, idx := feedAll(&b, 0, evs, true); idx >= 0 {
+		if reason, idx := feedAll(&b, 0, evs); idx >= 0 {
 			t.Fatalf("a single phantom pair must not count as the glitch (event %d): %s", idx, reason)
 		}
 	}
@@ -264,23 +242,6 @@ func TestTraceString(t *testing.T) {
 	}
 	if !strings.Contains(c.traceString(), "+5 more events not traced") {
 		t.Fatalf("expected the overflow note, got %q", c.traceString())
-	}
-}
-
-func TestRazerSensitiveWindow(t *testing.T) {
-	razerSensitiveUntilUnixNano.Store(0)
-	t.Cleanup(func() { razerSensitiveUntilUnixNano.Store(0) })
-
-	if razerSensitiveNow() {
-		t.Fatal("must not be sensitive before anything armed it")
-	}
-	armRazerSensitiveWindow(time.Hour, "test")
-	if !razerSensitiveNow() {
-		t.Fatal("must be sensitive right after arming")
-	}
-	armRazerSensitiveWindow(-time.Second, "test") // a window that already ended
-	if razerSensitiveNow() {
-		t.Fatal("an already-expired window must not count as sensitive")
 	}
 }
 
