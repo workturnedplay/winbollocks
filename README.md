@@ -73,6 +73,7 @@ Right-clicking the `winbollocks` icon in the system tray provides a massive list
 | **Unfocus Sent to Back** | Automatically shifts focus to the new top window when you send one to the back. |
 | **Coalesce Events** | Ignores historical queue data to keep drags highly responsive, overriding the standard 60fps rate limit. |
 | **Refuse gestures on fullscreen windows** | A gesture aimed at an exclusive/borderless-fullscreen window is refused: the click is swallowed (it never reaches the game) and a red notice says why. |
+| **Still allow send-to-back/bring-back on fullscreen windows** | (Needs the option above on, greyed out otherwise.) Winkey+MMB (send to back) and Winkey+Shift+MMB (bring back) still work on a fullscreen window; move and resize stay refused. On by default. |
 | **Require WinKey Held** | Instantly stops any active move or resize gesture if the Windows key is released mid-action. |
 | **Immediate Overlay Repaint** | Forces the resize overlay to repaint synchronously, preventing freezes during rapid resizing. |
 | **Missed Gesture Recovery** | Arms the recovery system to catch gestures lost to Admin windows. |

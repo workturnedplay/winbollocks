@@ -299,6 +299,7 @@ const (
 	MENU_TOGGLE_PAINT_GATE                         = 29
 	MENU_TOGGLE_RAZER_GLITCH_DETECT                = 30
 	MENU_TOGGLE_RAZER_GLITCH_RESET                 = 31
+	MENU_TOGGLE_ZORDER_GESTURES_ON_FULLSCREEN      = 32
 )
 
 const (
@@ -866,6 +867,14 @@ const maxSentToBackStackDepth = 64
 // mid-session is always reflected immediately instead of lagging behind the
 // last EVENT_SYSTEM_FOREGROUND WinEvent.
 var bypassGesturesWhenFullscreen atomic.Bool
+
+// allowZOrderGesturesOnFullscreen is a sub-setting of bypassGesturesWhenFullscreen (only consulted while that one is on;
+// the systray item is greyed out otherwise): when true, the z-order gestures -- winkey+MMB (send to back) and
+// winkey+shift+MMB (restore/bring back), ie. gestureKindZOrder -- are NOT refused on a fullscreen window, so a
+// fullscreen game can still be sent to the back and brought back, while winkey+LMB move and winkey+RMB resize
+// stay refused there (they'd leak into it or fight it). See fullscreenRefusalAppliesTo. Persisted like every
+// other systray toggle (see persistedSettings).
+var allowZOrderGesturesOnFullscreen atomic.Bool
 
 var useThreadAttachInputForFocus atomic.Bool
 
@@ -2997,6 +3006,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("bringToFrontOnBackgroundClick", &bringToFrontOnBackgroundClick),
 	atomicBoolSetting("unfocusSentToBackWindow", &unfocusSentToBackWindow),
 	atomicBoolSetting("bypassGesturesWhenFullscreen", &bypassGesturesWhenFullscreen),
+	atomicBoolSetting("allowZOrderGesturesOnFullscreen", &allowZOrderGesturesOnFullscreen),
 	atomicBoolSetting("shiftMirrorResizeEnabled", &shiftMirrorResizeEnabled),
 	atomicBoolSetting("radialCenterResizeEnabled", &radialCenterResizeEnabled),
 	atomicBoolSetting("allowShiftHeldBeforeResizeGesture", &allowShiftHeldBeforeResizeGesture),
@@ -4760,6 +4770,20 @@ const (
 	gestureKindZOrder
 )
 
+// fullscreenRefusalAppliesTo reports whether a gesture of this kind is to be refused on a fullscreen window at all,
+// ie. whether bypassGesturesWhenFullscreen is on and the kind isn't exempted by allowZOrderGesturesOnFullscreen
+// (which only ever exempts the z-order gestures). Only cheap atomic loads, so callers can check it BEFORE the
+// comparatively expensive isWindowFullscreenOnMonitor.
+func fullscreenRefusalAppliesTo(kind gestureKind) bool {
+	if !bypassGesturesWhenFullscreen.Load() {
+		return false
+	}
+	if kind == gestureKindZOrder && allowZOrderGesturesOnFullscreen.Load() {
+		return false
+	}
+	return true
+}
+
 // gestureRefusalReason returns why no gesture may act on hwnd (the window the
 // gesture would actually target), or "" if one may. Explorer's desktop-host and
 // taskbar windows are always refused. A fullscreen (exclusive or borderless)
@@ -4768,7 +4792,8 @@ const (
 // What is refused depends on kind: move/resize are refused on every explorer
 // desktop-host or taskbar window, but z-order gestures are refused only on the
 // desktop hosts and on the shell's flyout hosts (Start menu, Search, ..., see
-// isShellExperienceHostWindow). The taskbar is deliberately allowed for send-to-back: with
+// isShellExperienceHostWindow). The fullscreen refusal above doesn't apply to z-order gestures
+// while allowZOrderGesturesOnFullscreen is on (see fullscreenRefusalAppliesTo). The taskbar is deliberately allowed for send-to-back: with
 // auto-hide on it can sit over the current window, and sending it to the back
 // is useful.
 //
@@ -4790,7 +4815,7 @@ func gestureRefusalReason(hwnd windows.Handle, kind gestureKind) string {
 			return "the Start menu/Search/flyout windows are never sent to back or restored (that can leave them stuck behind other windows or minimized)"
 		}
 	}
-	if bypassGesturesWhenFullscreen.Load() && isWindowFullscreenOnMonitor(hwnd) {
+	if fullscreenRefusalAppliesTo(kind) && isWindowFullscreenOnMonitor(hwnd) {
 		return "the target window is fullscreen and the systray option \"" + bypassFullscreenOptionName + "\" is on"
 	}
 	return ""
@@ -7696,6 +7721,10 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 					MENU_TOGGLE_BYPASS_GESTURES_WHEN_FULLSCREEN, bypassWhenFullscreenText)
 			}
 
+			appendToggleMenuItem(hMenu, MENU_TOGGLE_ZORDER_GESTURES_ON_FULLSCREEN,
+				"Still allow winkey+MMB (send to back) and winkey+shift+MMB (bring back) on fullscreen windows (only matters while the option above is on; winkey+LMB move and winkey+RMB resize stay refused there)",
+				allowZOrderGesturesOnFullscreen.Load(), !bypassGesturesWhenFullscreen.Load())
+
 			{
 				var vmDetectFlags uint32 = wincoe.MF_STRING
 				if virtualizationDetectionEnabled.Load() {
@@ -7952,6 +7981,9 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 
 			case MENU_TOGGLE_BYPASS_GESTURES_WHEN_FULLSCREEN:
 				toggleAndPersist(&bypassGesturesWhenFullscreen)
+
+			case MENU_TOGGLE_ZORDER_GESTURES_ON_FULLSCREEN:
+				toggleAndPersist(&allowZOrderGesturesOnFullscreen)
 
 			case MENU_TOGGLE_SHIFT_MIRROR_RESIZE:
 				toggleAndPersist(&shiftMirrorResizeEnabled)
@@ -9083,11 +9115,12 @@ func init() {
 
 	injectButtonUpOnMissedGestureRecovery.Store(false) // default off, see doc comment on the var
 
-	bypassGesturesWhenFullscreen.Store(false) // default off; opt-in
-	snapToEdgesEnabled.Store(true)            // default on actually
-	minimizeWhenCantSendToBack.Store(true)    // default on; only ever triggers after every z-order stage failed for a window
-	razerGlitchResetEnabled.Store(true)       // default on; only matters while razerGlitchDetectEnabled is on
-	disableFileLogging.Store(false)           // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
+	bypassGesturesWhenFullscreen.Store(false)   // default off; opt-in
+	allowZOrderGesturesOnFullscreen.Store(true) // default on; only matters while bypassGesturesWhenFullscreen is on
+	snapToEdgesEnabled.Store(true)              // default on actually
+	minimizeWhenCantSendToBack.Store(true)      // default on; only ever triggers after every z-order stage failed for a window
+	razerGlitchResetEnabled.Store(true)         // default on; only matters while razerGlitchDetectEnabled is on
+	disableFileLogging.Store(false)             // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
 	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
 	allowShiftHeldBeforeResizeGesture.Store(true)               // default on; shift+winkey+RMB starts resize with Shift effect applied
