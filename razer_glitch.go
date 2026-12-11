@@ -81,6 +81,16 @@ const (
 	razerGlitchShortPressMax   = razerHookTick
 	razerGlitchMinShortPresses = 2
 
+	// razerGlitchSustainedMinDuration/razerGlitchSustainedMinPairs/(and atLeastHalf of the downs being completed pairs):
+	// a burst (no pause longer than razerGlitchMaxEventGap) that keeps alternating down/up for this long, with this many completed
+	// presses, is the glitch even when each individual press/gap looks human. Observed 2026-12-11: a 62s non-stop burst of
+	// 435 downs + 295 ups whose rapid re-presses (39%) and short presses (8%) never dominated, so neither signature above fired
+	// while the keyboard was unusable (Tab not working). A held key has no key-ups at all, slow tapping has pauses over
+	// razerGlitchMaxEventGap, and the longest legit capacitive volume burst measured was ~1.5s, so 10s is far outside legit use.
+	// Raise razerGlitchSustainedMinDuration if holding a capacitive volume button that long ever false-positives.
+	razerGlitchSustainedMinDuration = 10 * time.Second
+	razerGlitchSustainedMinPairs    = 30
+
 	// razerGlitchLogBurstMinEvents: finished bursts with at least this many events that did NOT count as the glitch
 	// are logged (with their trace), to help tuning the thresholds.
 	razerGlitchLogBurstMinEvents = 4
@@ -243,6 +253,9 @@ func (b *mediaKeyBurst) glitchReason() (reason string, isGlitch bool) {
 	}
 	if b.rapidRepresses >= razerGlitchMinRapidRepresses && atLeastHalf(b.rapidRepresses, b.represses) {
 		return fmt.Sprintf("%d rapid re-presses (pressed again within %v of being released)", b.rapidRepresses, razerGlitchRepressMaxGap), true
+	}
+	if b.duration() >= razerGlitchSustainedMinDuration && b.pairs >= razerGlitchSustainedMinPairs && atLeastHalf(b.pairs, b.downs) {
+		return fmt.Sprintf("sustained alternating key presses: %d completed presses over %.1fs without a pause longer than %v", b.pairs, b.duration().Seconds(), razerGlitchMaxEventGap), true
 	}
 	return "", false
 }
@@ -491,7 +504,7 @@ func logRazerGlitchFixState(when string) {
 		return
 	}
 	if isAdmin {
-		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (too-short presses or rapid re-presses), will reset the keyboard if it happens", when)
+		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (too-short presses, rapid re-presses, or sustained alternating presses), will reset the keyboard if it happens", when)
 		return
 	}
 	logf("Razer keyboard glitch fix %s but %s isn't running as Administrator: a glitch will be detected and logged but the keyboard can't be reset (use runasadmin.bat)", when, selfName)
@@ -500,8 +513,9 @@ func logRazerGlitchFixState(when string) {
 
 // razerGlitchDetectMenuText is the detection systray item's text.
 func razerGlitchDetectMenuText() string {
-	return fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and log it when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses)",
-		razerVendorProductID, razerGlitchMinShortPresses, razerGlitchShortPressMax, razerGlitchMinRapidRepresses, razerGlitchRepressMaxGap)
+	return fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and log it when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses; or %d+ completed presses within %v+ of non-stop alternating activity)",
+		razerVendorProductID, razerGlitchMinShortPresses, razerGlitchShortPressMax, razerGlitchMinRapidRepresses, razerGlitchRepressMaxGap,
+		razerGlitchSustainedMinPairs, razerGlitchSustainedMinDuration)
 }
 
 // razerGlitchResetMenuText is the reset systray item's text; the item is greyed out while detection is off.

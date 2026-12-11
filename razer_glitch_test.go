@@ -143,6 +143,48 @@ func TestEpisodeBIsIndistinguishableFromTapping(t *testing.T) {
 	}
 }
 
+// humanLookingSpam builds n strictly alternating events whose gaps cycle through values seen in the real 2026-12-11 episode
+// (31-109ms: no 1-tick presses or re-presses, so only the sustained signature can catch it).
+func humanLookingSpam(n int) []razerTestEvent {
+	gaps := [...]uint32{109, 32, 78, 31, 62, 47}
+	offsets := make([]uint32, 0, n)
+	var at uint32
+	for i := 0; i < n; i++ {
+		offsets = append(offsets, at)
+		at += gaps[i%len(gaps)]
+	}
+	return alternating(offsets...)
+}
+
+// The real 62s episode never tripped the per-press signatures; non-stop alternation for 10s+ must count.
+func TestSustainedHumanLookingSpamIsAGlitch(t *testing.T) {
+	evs := humanLookingSpam(400) // ~24s of events
+	var b mediaKeyBurst
+	reason, idx := feedAll(&b, 1000, evs)
+	if idx < 0 || !strings.Contains(reason, "sustained") {
+		t.Fatalf("non-stop alternation must count as the glitch via the sustained signature, got idx=%d reason=%q", idx, reason)
+	}
+	if time.Duration(evs[idx].atMs)*time.Millisecond < razerGlitchSustainedMinDuration {
+		t.Fatalf("sustained signature fired too early, at %dms", evs[idx].atMs)
+	}
+}
+
+// Same pattern for less than the minimum duration is still indistinguishable from heavy legit use.
+func TestShortHumanLookingSpamIsNotAGlitch(t *testing.T) {
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 1000, humanLookingSpam(140)); idx >= 0 { // ~8s
+		t.Fatalf("8s of human-looking alternation must not count (event %d): %s", idx, reason)
+	}
+}
+
+// A very long hold has no key-ups, so it has no completed presses and must never count as sustained spam.
+func TestVeryLongHoldIsNotAGlitch(t *testing.T) {
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 1000, holdEvents(514, 40000)); idx >= 0 {
+		t.Fatalf("a 40s hold must not count as the glitch (event %d): %s", idx, reason)
+	}
+}
+
 // Real bursts from the 2026-12-06 log, produced by holding/tapping the capacitive volume buttons: they send repeated
 // down/up pairs, with gaps of 31-62ms and presses of 31ms and up. None may ever count as the glitch.
 var legitCapacitiveEpisodes = map[string][]razerTestEvent{
