@@ -96,7 +96,10 @@ const (
 	razerGlitchLogBurstMinEvents = 4
 
 	// razerGlitchTraceMaxEvents caps how many events of one burst are remembered for the logs (the rest is only counted).
-	razerGlitchTraceMaxEvents = 48
+	// Raised from 48 after the 2026-12-11 episode of 730 events (+682 of them untraceable): bursts that don't count as
+	// the glitch are the ones that need a full trace to tune the thresholds. Static memory: 8 bytes per event, per media
+	// key, so ~16KiB each (~96KiB total); the hook thread never allocates for this, and zeroing one on burst end is ~1µs.
+	razerGlitchTraceMaxEvents = 2048
 
 	// razerGlitchStormMaxResets/razerGlitchStormWindow: at most this many reset attempts per window, so a glitch
 	// that a reset can't cure (or a false-positive loop) doesn't keep the keyboard permanently re-enumerating. There

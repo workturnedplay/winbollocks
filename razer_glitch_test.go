@@ -177,6 +177,33 @@ func TestShortHumanLookingSpamIsNotAGlitch(t *testing.T) {
 	}
 }
 
+// The real 62s episode wasn't strictly alternating either: 435 downs vs 295 ups (140 downs came right after another down),
+// so the sustained signature's "completed pairs are at least half of the downs" clause must tolerate that.
+func TestSustainedSpamWithExtraDownsIsAGlitch(t *testing.T) {
+	gaps := [...]uint32{109, 32, 78, 31, 62, 47}
+	var evs []razerTestEvent
+	var at uint32
+	for i := 0; i < 300; i++ {
+		evs = append(evs, razerTestEvent{atMs: at, down: true})
+		if i%2 == 0 { // every 2nd press gets an extra down right after the first: 450 downs vs 300 ups
+			at += 31
+			evs = append(evs, razerTestEvent{atMs: at, down: true})
+		}
+		at += gaps[i%len(gaps)]
+		evs = append(evs, razerTestEvent{atMs: at, down: false})
+		at += gaps[(i+1)%len(gaps)]
+	}
+
+	var b mediaKeyBurst
+	reason, idx := feedAll(&b, 1000, evs)
+	if idx < 0 || !strings.Contains(reason, "sustained") {
+		t.Fatalf("sustained spam with extra downs must count via the sustained signature, got idx=%d reason=%q", idx, reason)
+	}
+	if time.Duration(evs[idx].atMs)*time.Millisecond < razerGlitchSustainedMinDuration {
+		t.Fatalf("sustained signature fired too early, at %dms", evs[idx].atMs)
+	}
+}
+
 // A very long hold has no key-ups, so it has no completed presses and must never count as sustained spam.
 func TestVeryLongHoldIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
