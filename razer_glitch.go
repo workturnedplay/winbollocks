@@ -81,11 +81,16 @@ const (
 	razerGlitchShortPressMax   = razerHookTick
 	razerGlitchMinShortPresses = 2
 
-	// razerGlitchSustainedMinDuration/razerGlitchSustainedMinPairs/(and atLeastHalf of the downs being completed pairs):
+	// razerGlitchSustainedMinDuration/razerGlitchSustainedMinPairs:
 	// a burst (no pause longer than razerGlitchMaxEventGap) that keeps alternating down/up for this long, with this many completed
 	// presses, is the glitch even when each individual press/gap looks human. Observed 2026-12-11: a 62s non-stop burst of
 	// 435 downs + 295 ups whose rapid re-presses (39%) and short presses (8%) never dominated, so neither signature above fired
-	// while the keyboard was unusable (Tab not working). A held key has no key-ups at all, slow tapping has pauses over
+	// while the keyboard was unusable (Tab not working).
+	// Observed 2026-12-13: two back-to-back non-stop bursts of 88s (1362 downs + 102 ups) and 93s (1148 downs + 131 ups), ~3 minutes
+	// in total, that looked like a stuck-held key: ~516ms initial repeat delay then 31ms autorepeat downs, released and re-pressed
+	// over and over (G key unusable). Completed presses were only 7.5%/11% of the downs because of those autorepeat downs, so
+	// the old "at least half of the downs are completed presses" clause kept it from ever firing; that clause was dropped, the
+	// pairs minimum alone is enough since a held key has at most one key-up per hold. A held key has no key-ups at all, slow tapping has pauses over
 	// razerGlitchMaxEventGap, and the longest legit capacitive volume burst measured was ~1.5s, so 10s is far outside legit use.
 	// Raise razerGlitchSustainedMinDuration if holding a capacitive volume button that long ever false-positives.
 	razerGlitchSustainedMinDuration = 10 * time.Second
@@ -257,8 +262,8 @@ func (b *mediaKeyBurst) glitchReason() (reason string, isGlitch bool) {
 	if b.rapidRepresses >= razerGlitchMinRapidRepresses && atLeastHalf(b.rapidRepresses, b.represses) {
 		return fmt.Sprintf("%d rapid re-presses (pressed again within %v of being released)", b.rapidRepresses, razerGlitchRepressMaxGap), true
 	}
-	if b.duration() >= razerGlitchSustainedMinDuration && b.pairs >= razerGlitchSustainedMinPairs && atLeastHalf(b.pairs, b.downs) {
-		return fmt.Sprintf("sustained alternating key presses: %d completed presses over %.1fs without a pause longer than %v", b.pairs, b.duration().Seconds(), razerGlitchMaxEventGap), true
+	if b.duration() >= razerGlitchSustainedMinDuration && b.pairs >= razerGlitchSustainedMinPairs {
+		return fmt.Sprintf("sustained repeated key presses: %d completed presses (%d key-downs in total, autorepeats included) over %.1fs without a pause longer than %v", b.pairs, b.downs, b.duration().Seconds(), razerGlitchMaxEventGap), true
 	}
 	return "", false
 }
@@ -507,7 +512,7 @@ func logRazerGlitchFixState(when string) {
 		return
 	}
 	if isAdmin {
-		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (too-short presses, rapid re-presses, or sustained alternating presses), will reset the keyboard if it happens", when)
+		logf("Razer keyboard glitch fix %s: watching media keys for the glitch's signature (too-short presses, rapid re-presses, or sustained repeated presses), will reset the keyboard if it happens", when)
 		return
 	}
 	logf("Razer keyboard glitch fix %s but %s isn't running as Administrator: a glitch will be detected and logged but the keyboard can't be reset (use runasadmin.bat)", when, selfName)
@@ -516,7 +521,7 @@ func logRazerGlitchFixState(when string) {
 
 // razerGlitchDetectMenuText is the detection systray item's text.
 func razerGlitchDetectMenuText() string {
-	return fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and log it when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses; or %d+ completed presses within %v+ of non-stop alternating activity)",
+	return fmt.Sprintf("Watch for the Razer keyboard media-key spam glitch (%s) and log it when it's detected (%d+ presses under %v, or %d+ re-presses within %v of a release, in a burst where they're at least half of the presses; or %d+ completed presses within %v+ of non-stop press/release activity)",
 		razerVendorProductID, razerGlitchMinShortPresses, razerGlitchShortPressMax, razerGlitchMinRapidRepresses, razerGlitchRepressMaxGap,
 		razerGlitchSustainedMinPairs, razerGlitchSustainedMinDuration)
 }

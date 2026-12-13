@@ -178,7 +178,7 @@ func TestShortHumanLookingSpamIsNotAGlitch(t *testing.T) {
 }
 
 // The real 62s episode wasn't strictly alternating either: 435 downs vs 295 ups (140 downs came right after another down),
-// so the sustained signature's "completed pairs are at least half of the downs" clause must tolerate that.
+// so the sustained signature must not require strict alternation.
 func TestSustainedSpamWithExtraDownsIsAGlitch(t *testing.T) {
 	gaps := [...]uint32{109, 32, 78, 31, 62, 47}
 	var evs []razerTestEvent
@@ -209,6 +209,56 @@ func TestVeryLongHoldIsNotAGlitch(t *testing.T) {
 	var b mediaKeyBurst
 	if reason, idx := feedAll(&b, 1000, holdEvents(514, 40000)); idx >= 0 {
 		t.Fatalf("a 40s hold must not count as the glitch (event %d): %s", idx, reason)
+	}
+}
+
+// stuckKeyCycles builds the 2026-12-13 glitch: a stuck-held key that is released and re-pressed over and over. Each cycle is
+// a down, the ~516ms initial repeat delay, 31/32ms autorepeat downs until holdMs has passed, a release, and a re-press 63ms
+// later (not a "rapid" one). holdMs must be at least 516.
+func stuckKeyCycles(cycles int, holdMs uint32) []razerTestEvent {
+	var evs []razerTestEvent
+	var at uint32
+	for i := 0; i < cycles; i++ {
+		evs = append(evs, razerTestEvent{atMs: at, down: true})
+		last := at
+		step := 0
+		for t := at + 516; t <= at+holdMs; step++ {
+			evs = append(evs, razerTestEvent{atMs: t, down: true})
+			last = t
+			if step%2 == 0 {
+				t += 31
+			} else {
+				t += 32
+			}
+		}
+		at = last + 31
+		evs = append(evs, razerTestEvent{atMs: at, down: false})
+		at += 63
+	}
+	return evs
+}
+
+// The real 2026-12-13 episodes: ~90% of the events are autorepeat downs, so only the sustained signature can catch them.
+func TestSustainedStuckKeyAutorepeatIsAGlitch(t *testing.T) {
+	evs := stuckKeyCycles(40, 1000) // ~45s
+	var b mediaKeyBurst
+	reason, idx := feedAll(&b, 1000, evs)
+	if idx < 0 || !strings.Contains(reason, "sustained") {
+		t.Fatalf("a stuck key that keeps being released and re-pressed must count via the sustained signature, got idx=%d reason=%q", idx, reason)
+	}
+	if time.Duration(evs[idx].atMs)*time.Millisecond < razerGlitchSustainedMinDuration {
+		t.Fatalf("sustained signature fired too early, at %dms", evs[idx].atMs)
+	}
+	if b.downs <= 2*b.pairs {
+		t.Fatalf("test data is meant to be dominated by autorepeat downs (downs=%d pairs=%d)", b.downs, b.pairs)
+	}
+}
+
+// A few long holds with releases in between, no pause over razerGlitchMaxEventGap, is just a user (or a few presses): too few releases.
+func TestRepeatedLongHoldsWithFewReleasesAreNotAGlitch(t *testing.T) {
+	var b mediaKeyBurst
+	if reason, idx := feedAll(&b, 1000, stuckKeyCycles(3, 4000)); idx >= 0 { // ~12.5s, 3 completed presses
+		t.Fatalf("3 long holds must not count as the glitch (event %d): %s", idx, reason)
 	}
 }
 
