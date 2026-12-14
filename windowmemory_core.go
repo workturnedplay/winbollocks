@@ -46,7 +46,7 @@ var (
 	errPatternTooLong   = errors.New("title pattern is too long")
 	errBadPatternAnchor = errors.New("'^' is only allowed at the very start and '$' only at the very end of a title pattern (write \\^ or \\$ for a literal one)")
 	errTrailingEscape   = errors.New("title pattern ends with a lone backslash")
-	errBadEscape        = errors.New("a backslash in a title pattern must be followed by one of \\ * ? ^ $ (a literal backslash is written \\\\)")
+	errBadEscape        = errors.New("a backslash in a title pattern must be followed by one of \\ * ? ^ $ n r t (or u and 4 hex digits) (a literal backslash is written \\\\)")
 	errInvalidRect      = errors.New("invalid window rectangle")
 	errInvalidState     = errors.New("invalid window show state")
 	errNoMonitors       = errors.New("no usable monitor")
@@ -180,8 +180,9 @@ func validatePlacement(p windowPlacement) error {
 /* ---------------- Title patterns ---------------- */
 
 // maxPatternRunes bounds a title pattern. It's generous on purpose: the longest exact pattern generated from
-// a title (getWindowTextFast reads at most 512 UTF-16 units) is "^" + every char escaped + "$" ~ 1026 chars.
-const maxPatternRunes = 2048
+// a title (getWindowTextFast reads at most 512 UTF-16 units) is "^" + every char escaped + "$", and the worst
+// case is every char being a control character, written as \uXXXX: 2 + 512*6 = 3074 chars.
+const maxPatternRunes = 4096
 
 type patternTokenKind uint8
 
@@ -202,7 +203,9 @@ type patternToken struct {
 //	$   at the very end: the title must end with what precedes it (otherwise the match may end anywhere)
 //	*   any run of characters, including none
 //	?   exactly one character
-//	\   escapes one of  \ * ? ^ $  to mean that character literally
+//	\   escapes one of  \ * ? ^ $  to mean that character literally; \n \r \t and \uXXXX (exactly 4 hex
+//	    digits) stand for a newline, a carriage return, a tab and that character, so a pattern never needs a raw
+//	    control character (which a line-based rules file couldn't hold)
 //
 // Everything else is literal and compared case-insensitively, by character (not by UTF-16 unit). So
 // "* - Notepad$" matches any title ending in " - Notepad", "^Calc" any title beginning with "calc",
@@ -237,6 +240,40 @@ func appendRun(tokens []patternToken) []patternToken {
 	return append(tokens, patternToken{kind: patternAnyRun})
 }
 
+// hexDigitValue returns the value of a hex digit.
+func hexDigitValue(c rune) (rune, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	}
+	return 0, false
+}
+
+// parseUnicodeEscape parses the 4 hex digits after a \u (rest is everything after the u) into the character they
+// stand for, and reports how many runes it consumed. NUL and surrogates are refused.
+func parseUnicodeEscape(rest []rune) (rune, int, error) {
+	const digits = 4
+	if len(rest) < digits {
+		return 0, 0, fmt.Errorf("parseUnicodeEscape: need %d hex digits after \\u, only %d left: %w", digits, len(rest), errBadEscape)
+	}
+	var v rune
+	for _, c := range rest[:digits] {
+		d, ok := hexDigitValue(c)
+		if !ok {
+			return 0, 0, fmt.Errorf("parseUnicodeEscape: %q is not a hex digit: %w", c, errBadEscape)
+		}
+		v = v<<4 | d
+	}
+	if v == 0 || (v >= 0xD800 && v <= 0xDFFF) {
+		return 0, 0, fmt.Errorf("parseUnicodeEscape: \\u%04x is not a usable character: %w", v, errBadEscape)
+	}
+	return v, digits, nil
+}
+
 // parseTitlePattern compiles src, see titlePattern for the syntax. All failures wrap one of the errXxxPattern/
 // errBadEscape/errTrailingEscape sentinels, so callers can both show the reason and test for it with errors.Is.
 func parseTitlePattern(src string) (titlePattern, error) {
@@ -264,26 +301,24 @@ func parseTitlePattern(src string) (titlePattern, error) {
 		tokens = appendRun(tokens)
 	}
 	for i := start; i < end; i++ {
-		switch r := runes[i]; r {
-		case '\\':
-			if i+1 >= end {
-				return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): %w", src, errTrailingEscape)
+		switch next := runes[i]; next {
+		case '\\', '*', '?', '^', '$':
+			tokens = append(tokens, patternToken{kind: patternLiteral, r: next})
+		case 'n':
+			tokens = append(tokens, patternToken{kind: patternLiteral, r: '\n'})
+		case 'r':
+			tokens = append(tokens, patternToken{kind: patternLiteral, r: '\r'})
+		case 't':
+			tokens = append(tokens, patternToken{kind: patternLiteral, r: '\t'})
+		case 'u':
+			lit, consumed, uErr := parseUnicodeEscape(runes[i+1 : end])
+			if uErr != nil {
+				return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\u at position %d: %w", src, i, uErr)
 			}
-			i++
-			switch next := runes[i]; next {
-			case '\\', '*', '?', '^', '$':
-				tokens = append(tokens, patternToken{kind: patternLiteral, r: next})
-			default:
-				return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\%c at position %d: %w", src, next, i, errBadEscape)
-			}
-		case '*':
-			tokens = appendRun(tokens)
-		case '?':
-			tokens = append(tokens, patternToken{kind: patternAnyOne})
-		case '^', '$':
-			return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): %c at position %d: %w", src, r, i, errBadPatternAnchor)
+			tokens = append(tokens, patternToken{kind: patternLiteral, r: lit})
+			i += consumed
 		default:
-			tokens = append(tokens, patternToken{kind: patternLiteral, r: r})
+			return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\%c at position %d: %w", src, next, i, errBadEscape)
 		}
 	}
 	if !p.anchoredEnd {
@@ -324,15 +359,27 @@ func (p titlePattern) matches(title string) bool {
 }
 
 // escapeTitleLiteral escapes everything in s that a title pattern would otherwise treat specially.
+// Control characters (and the Unicode line/paragraph separators) are written as \n, \r, \t or \uXXXX so the
+// result never contains a raw line break.
 func escapeTitleLiteral(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 8)
 	for _, r := range s {
-		switch r {
-		case '\\', '*', '?', '^', '$':
+		switch {
+		case r == '\\' || r == '*' || r == '?' || r == '^' || r == '$':
 			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unicode.IsControl(r) || r == 0x2028 || r == 0x2029:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
 		}
-		b.WriteRune(r)
 	}
 	return b.String()
 }
@@ -526,6 +573,9 @@ func (s windowSlot) clone() windowSlot {
 
 /* ---------------- Rules ---------------- */
 
+// maxRuleIdentRunes bounds a rule's exe name and window class (MAX_PATH, and class names are at most 256).
+const maxRuleIdentRunes = 260
+
 // windowRule identifies a kind of window (exe base name + window class + title pattern) and holds the
 // remembered spots of the windows registered under it.
 type windowRule struct {
@@ -545,6 +595,12 @@ func newWindowRule(exe, class, titlePatternSrc string) (*windowRule, error) {
 	}
 	if class == "" {
 		return nil, fmt.Errorf("newWindowRule: empty window class: %w", errInvalidRule)
+	}
+	if len([]rune(exe)) > maxRuleIdentRunes || len([]rune(class)) > maxRuleIdentRunes {
+		return nil, fmt.Errorf("newWindowRule: exe name or window class longer than %d characters: %w", maxRuleIdentRunes, errInvalidRule)
+	}
+	if strings.IndexFunc(exe, unicode.IsControl) >= 0 || strings.IndexFunc(class, unicode.IsControl) >= 0 {
+		return nil, fmt.Errorf("newWindowRule: exe name or window class contains a control character: %w", errInvalidRule)
 	}
 	title, err := parseTitlePattern(titlePatternSrc)
 	if err != nil {
