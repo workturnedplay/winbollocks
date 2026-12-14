@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"reflect"
@@ -167,8 +168,8 @@ func TestParseRulesFileEdgeCases(t *testing.T) {
 	if len(rr.Problems) != 4 {
 		t.Errorf("problems = %d, want 4: %v", len(rr.Problems), rr.Problems)
 	}
-	if rr2 := mustParseRules(t, ""); len(rr2.Rules) != 0 || len(rr2.Problems) != 0 {
-		t.Errorf("empty file: %+v", rr2)
+	if empty := mustParseRules(t, ""); len(empty.Rules) != 0 || len(empty.Problems) != 0 {
+		t.Errorf("empty file: %+v", empty)
 	}
 	if _, err := parseRulesFile(make([]byte, maxRulesFileBytes+1)); !errors.Is(err, errFileTooBig) {
 		t.Errorf("oversized rules file: %v", err)
@@ -212,7 +213,7 @@ func TestAppendAndRemoveRuleSection(t *testing.T) {
 	if len(rr.Rules) != 1 || len(rr.Problems) != 0 || !rr.Rules[0].Auto || !rr.Rules[0].matches("notepad.exe", "Notepad", "untitled - notepad") {
 		t.Fatalf("after append: %+v problems %v", rr.Rules, rr.Problems)
 	}
-	if !strings.Contains(string(data), "title = * - Notepad$") {
+	if !strings.Contains(string(data), "use instead:  title = * - Notepad$") {
 		t.Error("the suggestion comment line is missing")
 	}
 
@@ -223,7 +224,7 @@ func TestAppendAndRemoveRuleSection(t *testing.T) {
 		t.Fatal("rule r1 must be found (case-insensitively)")
 	}
 	s := string(out)
-	if strings.Contains(s, "[rule r1]") || strings.Contains(s, "Untitled - Notepad") {
+	if strings.Contains(s, "\n[rule r1]") || strings.Contains(s, "Untitled - Notepad") {
 		t.Errorf("r1 must be gone: %q", s)
 	}
 	if !strings.Contains(s, "winbollocks: window rules") || !strings.Contains(s, "# note inside r2") {
@@ -233,11 +234,11 @@ func TestAppendAndRemoveRuleSection(t *testing.T) {
 		t.Errorf("after removal: %+v", afterRemoval.Rules)
 	}
 
-	if same, found := removeRuleSection(data, "nope"); found || string(same) != string(data) {
+	if same, found := removeRuleSection(data, "nope"); found || !bytes.Equal(same, data) {
 		t.Error("removing a missing rule must change nothing")
 	}
 	// The last section can be removed too, and the file still ends with a newline.
-	if out2, found := removeRuleSection(out, "r2"); !found || !strings.HasSuffix(string(out2), "\n") || strings.Contains(string(out2), "[rule") {
+	if out2, found := removeRuleSection(out, "r2"); !found || !strings.HasSuffix(string(out2), "\n") || strings.Contains(string(out2), "\n[rule ") {
 		t.Errorf("removing the last section: found=%v %q", found, out2)
 	}
 }

@@ -301,24 +301,39 @@ func parseTitlePattern(src string) (titlePattern, error) {
 		tokens = appendRun(tokens)
 	}
 	for i := start; i < end; i++ {
-		switch next := runes[i]; next {
-		case '\\', '*', '?', '^', '$':
-			tokens = append(tokens, patternToken{kind: patternLiteral, r: next})
-		case 'n':
-			tokens = append(tokens, patternToken{kind: patternLiteral, r: '\n'})
-		case 'r':
-			tokens = append(tokens, patternToken{kind: patternLiteral, r: '\r'})
-		case 't':
-			tokens = append(tokens, patternToken{kind: patternLiteral, r: '\t'})
-		case 'u':
-			lit, consumed, uErr := parseUnicodeEscape(runes[i+1 : end])
-			if uErr != nil {
-				return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\u at position %d: %w", src, i, uErr)
+		switch r := runes[i]; r {
+		case '\\':
+			if i+1 >= end {
+				return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): %w", src, errTrailingEscape)
 			}
-			tokens = append(tokens, patternToken{kind: patternLiteral, r: lit})
-			i += consumed
+			i++
+			switch next := runes[i]; next {
+			case '\\', '*', '?', '^', '$':
+				tokens = append(tokens, patternToken{kind: patternLiteral, r: next})
+			case 'n':
+				tokens = append(tokens, patternToken{kind: patternLiteral, r: '\n'})
+			case 'r':
+				tokens = append(tokens, patternToken{kind: patternLiteral, r: '\r'})
+			case 't':
+				tokens = append(tokens, patternToken{kind: patternLiteral, r: '\t'})
+			case 'u':
+				lit, consumed, uErr := parseUnicodeEscape(runes[i+1 : end])
+				if uErr != nil {
+					return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\u at position %d: %w", src, i, uErr)
+				}
+				tokens = append(tokens, patternToken{kind: patternLiteral, r: lit})
+				i += consumed
+			default:
+				return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\%c at position %d: %w", src, next, i, errBadEscape)
+			}
+		case '*':
+			tokens = appendRun(tokens)
+		case '?':
+			tokens = append(tokens, patternToken{kind: patternAnyOne})
+		case '^', '$':
+			return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): %c at position %d: %w", src, r, i, errBadPatternAnchor)
 		default:
-			return titlePattern{}, fmt.Errorf("parseTitlePattern(%q): \\%c at position %d: %w", src, next, i, errBadEscape)
+			tokens = append(tokens, patternToken{kind: patternLiteral, r: r})
 		}
 	}
 	if !p.anchoredEnd {
