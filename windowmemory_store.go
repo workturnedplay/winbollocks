@@ -338,15 +338,19 @@ func appendRuleSection(data []byte, sr *storedRule, titleSuggestion string) ([]b
 		}
 		b.WriteString(eol) // a blank line between sections
 	}
-	b.WriteString("[rule " + sr.ID + "]" + eol)
-	b.WriteString("exe = " + sr.Exe + eol)
-	b.WriteString("class = " + sr.Class + eol)
-	b.WriteString("title = " + sr.Title.String() + eol)
+	line := func(format string, args ...any) {
+		fmt.Fprintf(&b, format, args...)
+		b.WriteString(eol)
+	}
+	line("[rule %s]", sr.ID)
+	line("exe = %s", sr.Exe)
+	line("class = %s", sr.Class)
+	line("title = %s", sr.Title.String())
 	if titleSuggestion != "" {
-		b.WriteString("# to match any title ending the same way, use instead:  title = " + titleSuggestion + eol)
+		line("# to match any title ending the same way, use instead:  title = %s", titleSuggestion)
 	}
 	if sr.Auto {
-		b.WriteString("auto = true" + eol)
+		line("auto = true")
 	}
 	if b.Len() > maxRulesFileBytes {
 		return nil, fmt.Errorf("appendRuleSection: the rules file would be %d bytes, the limit is %d: %w", b.Len(), maxRulesFileBytes, errFileTooBig)

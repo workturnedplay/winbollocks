@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -182,7 +183,7 @@ func TestParseRulesFileEdgeCases(t *testing.T) {
 func TestParseRulesFileRuleLimit(t *testing.T) {
 	var b strings.Builder
 	for i := 0; i < maxRules+3; i++ {
-		b.WriteString("[rule x" + strconv.Itoa(i) + "]\nexe = a.exe\nclass = C\ntitle = *\n")
+		fmt.Fprintf(&b, "[rule x%d]\nexe = a.exe\nclass = C\ntitle = *\n", i)
 	}
 	rr := mustParseRules(t, b.String())
 	if len(rr.Rules) != maxRules || len(rr.ReservedIDs) != 3 || len(rr.Problems) != 3 {
@@ -228,8 +229,8 @@ func TestAppendAndRemoveRuleSection(t *testing.T) {
 	if !strings.Contains(s, "winbollocks: window rules") || !strings.Contains(s, "# note inside r2") {
 		t.Errorf("everything else must survive: %q", s)
 	}
-	if rr := mustParseRules(t, s); len(rr.Rules) != 1 || rr.Rules[0].ID != "r2" {
-		t.Errorf("after removal: %+v", rr.Rules)
+	if afterRemoval := mustParseRules(t, s); len(afterRemoval.Rules) != 1 || afterRemoval.Rules[0].ID != "r2" {
+		t.Errorf("after removal: %+v", afterRemoval.Rules)
 	}
 
 	if same, found := removeRuleSection(data, "nope"); found || string(same) != string(data) {
@@ -319,11 +320,11 @@ func TestStateFileRoundTrip(t *testing.T) {
 	sr := &storedRule{ID: "r1", windowRule: *rule}
 	for i := int32(0); i < 2; i++ {
 		var s windowSlot
-		if err := s.set("L1", windowPlacement{Rect: testRect(i*10, 0, i*10+500, 400), State: windowStateNormal}); err != nil {
-			t.Fatal(err)
+		if setErr := s.set("L1", windowPlacement{Rect: testRect(i*10, 0, i*10+500, 400), State: windowStateNormal}); setErr != nil {
+			t.Fatal(setErr)
 		}
-		if err := s.set("L2", windowPlacement{Rect: testRect(-1500, 5, -900, 405), State: windowStateMaximized}); err != nil {
-			t.Fatal(err)
+		if setErr := s.set("L2", windowPlacement{Rect: testRect(-1500, 5, -900, 405), State: windowStateMaximized}); setErr != nil {
+			t.Fatal(setErr)
 		}
 		sr.Slots = append(sr.Slots, s)
 	}
@@ -446,8 +447,8 @@ func TestToggleWindowLifecycle(t *testing.T) {
 		t.Error("the new rule must match exactly the window's title")
 	}
 
-	if _, err := st.toggleWindow(who, nil, "L", testPlace, false); !errors.Is(err, errDupTrackingOff) {
-		t.Fatalf("a second identical window with dup tracking off: %v", err)
+	if _, dupErr := st.toggleWindow(who, nil, "L", testPlace, false); !errors.Is(dupErr, errDupTrackingOff) {
+		t.Fatalf("a second identical window with dup tracking off: %v", dupErr)
 	}
 	if r, s := st.counts(); r != 1 || s != 1 {
 		t.Fatalf("a failed toggle must not change the store: %d rules %d slots", r, s)
