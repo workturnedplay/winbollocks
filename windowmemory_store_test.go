@@ -167,8 +167,8 @@ func TestParseRulesFileEdgeCases(t *testing.T) {
 	if len(rr.Problems) != 4 {
 		t.Errorf("problems = %d, want 4: %v", len(rr.Problems), rr.Problems)
 	}
-	if rr := mustParseRules(t, ""); len(rr.Rules) != 0 || len(rr.Problems) != 0 {
-		t.Errorf("empty file: %+v", rr)
+	if rr2 := mustParseRules(t, ""); len(rr2.Rules) != 0 || len(rr2.Problems) != 0 {
+		t.Errorf("empty file: %+v", rr2)
 	}
 	if _, err := parseRulesFile(make([]byte, maxRulesFileBytes+1)); !errors.Is(err, errFileTooBig) {
 		t.Errorf("oversized rules file: %v", err)
