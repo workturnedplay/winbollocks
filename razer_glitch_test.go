@@ -415,3 +415,86 @@ func TestPickRazerResetTarget(t *testing.T) {
 		t.Fatalf("expected the first device as the fallback, got %+v", got)
 	}
 }
+
+func equalVKs(a, b []uint16) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestCollectHeldKeys(t *testing.T) {
+	down := map[uintptr]bool{
+		'A': true, wincoe.VK_VOLUME_UP: true,
+		wincoe.VK_SHIFT: true, wincoe.VK_LSHIFT: true,
+		wincoe.VK_CONTROL: true, wincoe.VK_RCONTROL: true,
+		wincoe.VK_LWIN:    true,
+		wincoe.VK_LBUTTON: true, wincoe.VK_RBUTTON: true, wincoe.VK_MBUTTON: true,
+		vkPacket: true, vkProcessKey: true,
+	}
+	queried := make(map[uintptr]bool)
+	got := collectHeldKeys(func(vk uintptr) bool {
+		queried[vk] = true
+		return down[vk]
+	})
+	if want := []uint16{0x41, wincoe.VK_VOLUME_UP}; !equalVKs(got.Plain, want) {
+		t.Errorf("Plain = %v, want %v", got.Plain, want)
+	}
+	if want := []uint16{wincoe.VK_LSHIFT, wincoe.VK_RCONTROL}; !equalVKs(got.Modifiers, want) {
+		t.Errorf("Modifiers = %v, want %v (the generic Shift/Ctrl must be skipped)", got.Modifiers, want)
+	}
+	if want := []uint16{wincoe.VK_LWIN}; !equalVKs(got.Wins, want) {
+		t.Errorf("Wins = %v, want %v", got.Wins, want)
+	}
+	for _, mouse := range []uintptr{wincoe.VK_LBUTTON, wincoe.VK_RBUTTON, wincoe.VK_MBUTTON} {
+		if queried[mouse] {
+			t.Errorf("mouse button 0x%X must never even be queried", mouse)
+		}
+	}
+	if got.count() != 5 {
+		t.Errorf("count = %d, want 5", got.count())
+	}
+	if none := collectHeldKeys(func(uintptr) bool { return false }); none.count() != 0 {
+		t.Errorf("nothing held, got %+v", none)
+	}
+}
+
+func TestIsExtendedKeyVK(t *testing.T) {
+	for _, vk := range []uint16{0x21, 0x25, 0x28, vkSnapshot, vkInsert, vkDelete, wincoe.VK_LWIN, wincoe.VK_RWIN, vkApps, vkDivide, vkNumLock, wincoe.VK_RCONTROL, wincoe.VK_RMENU, wincoe.VK_VOLUME_UP, vkBrowserBack, vkLaunchApp2} {
+		if !isExtendedKeyVK(vk) {
+			t.Errorf("0x%02X must be extended", vk)
+		}
+	}
+	for _, vk := range []uint16{'A', wincoe.VK_LCONTROL, wincoe.VK_LMENU, wincoe.VK_LSHIFT, wincoe.VK_RSHIFT, 0x20, 0x29, 0x70, 0xB8} {
+		if isExtendedKeyVK(vk) {
+			t.Errorf("0x%02X must not be extended", vk)
+		}
+	}
+}
+
+func TestKeyUpInputs(t *testing.T) {
+	in := keyUpInputs([]uint16{'A', wincoe.VK_RMENU})
+	if len(in) != 2 {
+		t.Fatalf("got %d inputs", len(in))
+	}
+	for i, wantExt := range []bool{false, true} {
+		if in[i].Type != wincoe.INPUT_KEYBOARD || in[i].Ki.DwExtraInfo != ourInputExtraInfoMarker {
+			t.Errorf("input %d: type/marker wrong: %+v", i, in[i])
+		}
+		wantFlags := uint32(wincoe.KEYEVENTF_KEYUP)
+		if wantExt {
+			wantFlags |= wincoe.KEYEVENTF_EXTENDED
+		}
+		if in[i].Ki.DwFlags != wantFlags {
+			t.Errorf("input %d: flags 0x%X, want 0x%X", i, in[i].Ki.DwFlags, wantFlags)
+		}
+	}
+	if in[0].Ki.WVk != 'A' || in[1].Ki.WVk != wincoe.VK_RMENU {
+		t.Errorf("wrong keys: %+v", in)
+	}
+}

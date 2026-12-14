@@ -441,6 +441,9 @@ func runRazerGlitchRecovery(summary string) {
 		return
 	}
 
+	// The keys currently held (per the OS) must be released while the old device is still there.
+	releaseHeldKeysBeforeDeviceReset()
+
 	start := time.Now()
 	if err := resetRazerKeyboard(); err != nil {
 		logf("Razer keyboard reset failed after %v: %v", time.Since(start), err)
@@ -458,6 +461,147 @@ func runRazerGlitchRecovery(summary string) {
 func resetKeyboardStateAfterDeviceReset() {
 	winGestureUsed.Store(false)
 	escDownSwallowed.Store(false)
+}
+
+// Virtual-key codes releaseHeldKeysBeforeDeviceReset needs and wincoe doesn't define.
+const (
+	vkPrior       = 0x21 // vkPrior..vkDown (0x21-0x28) are PageUp, PageDown, End, Home and the four arrows
+	vkDown        = 0x28
+	vkSnapshot    = 0x2C // PrintScreen
+	vkInsert      = 0x2D
+	vkDelete      = 0x2E
+	vkApps        = 0x5D // the context-menu key
+	vkDivide      = 0x6F // numpad /
+	vkNumLock     = 0x90
+	vkBrowserBack = 0xA6 // vkBrowserBack..vkLaunchApp2 (0xA6-0xB7) are the browser, volume, media and launch keys
+	vkLaunchApp2  = 0xB7
+	vkProcessKey  = 0xE5 // IME placeholder, never a physical key
+	vkPacket      = 0xE7 // synthetic unicode input, never a physical key
+
+	// heldKeyScanFirstVK..heldKeyScanLastVK is the range of virtual keys checked for being held. Below 0x08 are
+	// the mouse buttons (a different device, never touched here), VK_CANCEL and undefined codes.
+	heldKeyScanFirstVK = 0x08
+	heldKeyScanLastVK  = 0xFE
+
+	// razerReleaseKeysSettle is how long to let the injected key-ups travel through the input system before the
+	// device is actually reset.
+	razerReleaseKeysSettle = 100 * time.Millisecond
+)
+
+// heldKeys are the keys the OS believes are held down, grouped by how they must be released.
+type heldKeys struct {
+	Plain     []uint16 // everything except the two groups below
+	Modifiers []uint16 // the specific (left/right) Shift, Ctrl and Alt keys
+	Wins      []uint16 // VK_LWIN/VK_RWIN: a bare key-up would open the Start menu, see injectShiftTapThenWinUp
+}
+
+func (h heldKeys) count() int { return len(h.Plain) + len(h.Modifiers) + len(h.Wins) }
+
+// skipHeldKeyRelease reports whether vk must never get an injected key-up: the generic Shift/Ctrl/Alt (their
+// left/right variants are released instead) and the placeholders that are not physical keys.
+func skipHeldKeyRelease(vk uint16) bool {
+	switch vk {
+	case wincoe.VK_SHIFT, wincoe.VK_CONTROL, wincoe.VK_MENU, vkProcessKey, vkPacket:
+		return true
+	}
+	return false
+}
+
+// collectHeldKeys asks isDown (keyDown in production) about every keyboard virtual key and groups the held ones.
+func collectHeldKeys(isDown func(vk uintptr) bool) heldKeys {
+	var h heldKeys
+	for vk := uint16(heldKeyScanFirstVK); vk <= heldKeyScanLastVK; vk++ {
+		if skipHeldKeyRelease(vk) || !isDown(uintptr(vk)) {
+			continue
+		}
+		switch vk {
+		case wincoe.VK_LSHIFT, wincoe.VK_RSHIFT, wincoe.VK_LCONTROL, wincoe.VK_RCONTROL, wincoe.VK_LMENU, wincoe.VK_RMENU:
+			h.Modifiers = append(h.Modifiers, vk)
+		case wincoe.VK_LWIN, wincoe.VK_RWIN:
+			h.Wins = append(h.Wins, vk)
+		default:
+			h.Plain = append(h.Plain, vk)
+		}
+	}
+	return h
+}
+
+// isExtendedKeyVK reports whether the key is an "extended" one (the keys that sit outside the main block, plus
+// the right-hand Ctrl/Alt), whose key events carry KEYEVENTF_EXTENDED.
+func isExtendedKeyVK(vk uint16) bool {
+	switch vk {
+	case vkSnapshot, vkInsert, vkDelete, wincoe.VK_LWIN, wincoe.VK_RWIN, vkApps, vkDivide, vkNumLock, wincoe.VK_RCONTROL, wincoe.VK_RMENU:
+		return true
+	}
+	return (vk >= vkPrior && vk <= vkDown) || (vk >= vkBrowserBack && vk <= vkLaunchApp2)
+}
+
+// keyUpInputs builds one key-up SendInput event per key, tagged with ourInputExtraInfoMarker so our own hooks
+// ignore them.
+func keyUpInputs(vks []uint16) []wincoe.KEYANDMOUSE_INPUT {
+	inputs := make([]wincoe.KEYANDMOUSE_INPUT, 0, len(vks))
+	for _, vk := range vks {
+		flags := uint32(wincoe.KEYEVENTF_KEYUP)
+		if isExtendedKeyVK(vk) {
+			flags |= wincoe.KEYEVENTF_EXTENDED
+		}
+		inputs = append(inputs, wincoe.KEYANDMOUSE_INPUT{
+			Type: wincoe.INPUT_KEYBOARD,
+			Ki: wincoe.KEYBDINPUT{
+				WVk:         vk,
+				DwFlags:     flags,
+				DwExtraInfo: ourInputExtraInfoMarker,
+			},
+		})
+	}
+	return inputs
+}
+
+// injectKeyUps injects a key-up for each of vks; failures are only logged (best effort).
+func injectKeyUps(vks []uint16) {
+	if len(vks) == 0 {
+		return
+	}
+	inputs := keyUpInputs(vks)
+	if res := wincoe.SendInput(inputs); res.Failed() || res.R1 != uintptr(len(inputs)) {
+		logf("injectKeyUps: SendInput injected %d/%d key-up(s): %v", res.R1, len(inputs), res.Err)
+	}
+}
+
+func formatVKs(vks []uint16) string {
+	parts := make([]string, len(vks))
+	for i, vk := range vks {
+		parts[i] = fmt.Sprintf("0x%02X", vk)
+	}
+	return strings.Join(parts, " ")
+}
+
+// releaseHeldKeysBeforeDeviceReset injects a key-up for every key the OS currently believes is held down, right
+// BEFORE the keyboard is reset. Resetting the device makes the keys' real key-ups never arrive, which would
+// leave them stuck down (even though physically released) until pressed again. Doing it before the reset
+// (not after) means a key the user is still holding simply shows up as a fresh key-down from the re-enumerated
+// device, while one released during the reset can't be left stuck. Re-pressing a released key is a much smaller
+// annoyance than having to press a stuck one to un-stick it.
+func releaseHeldKeysBeforeDeviceReset() {
+	// Our own record of physically held Win keys would go stale the same way (see trackPhysicalWinKey); a Win
+	// key that's still held after the reset sets it again with its first real key-down.
+	physicalLWinDown.Store(false)
+	physicalRWinDown.Store(false)
+
+	held := collectHeldKeys(keyDown)
+	if held.count() == 0 {
+		logf("Razer keyboard reset: no key is held down per the OS, nothing to release first")
+		return
+	}
+	logf("Razer keyboard reset: releasing the keys the OS thinks are held down before the reset: plain=[%s] modifiers=[%s] win=[%s]",
+		formatVKs(held.Plain), formatVKs(held.Modifiers), formatVKs(held.Wins))
+
+	injectKeyUps(held.Plain)
+	injectKeyUps(held.Modifiers)
+	for _, vk := range held.Wins {
+		injectShiftTapThenWinUp(vk)
+	}
+	time.Sleep(razerReleaseKeysSettle)
 }
 
 // isRazerKeyboardInstanceID reports whether a device instance ID belongs to the watched keyboard.
