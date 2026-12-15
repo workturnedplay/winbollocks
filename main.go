@@ -3016,6 +3016,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("minimizeWhenCantSendToBack", &minimizeWhenCantSendToBack),
 	atomicBoolSetting("razerGlitchDetectEnabled", &razerGlitchDetectEnabled),
 	atomicBoolSetting("razerGlitchResetEnabled", &razerGlitchResetEnabled),
+	atomicBoolSetting("windowMemoryEnabled", &windowMemoryEnabled),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -8093,6 +8094,8 @@ func deinit() {
 		timer.Stop() // best-effort; harmless no-op if it already fired or was never scheduled
 	}
 
+	stopWindowMemory() // flushes the pending remembered positions to disk; main thread only, like the rest of deinit()
+
 	htidcached := hookThreadID.Load()
 	if htidcached != 0 {
 		// Send WM_QUIT (0x0012) directly to the hook thread's message queue
@@ -9133,6 +9136,7 @@ func init() {
 	snapToEdgesEnabled.Store(true)              // default on actually
 	minimizeWhenCantSendToBack.Store(true)      // default on; only ever triggers after every z-order stage failed for a window
 	razerGlitchResetEnabled.Store(true)         // default on; only matters while razerGlitchDetectEnabled is on
+	windowMemoryEnabled.Store(true)             // default on; the position memory only ever acts on windows the user registered
 	disableFileLogging.Store(false)             // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
 	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
@@ -9841,6 +9845,8 @@ func runApplication(_token theILockedMainThreadToken) error { //XXX: must be cal
 	}
 
 	logRazerGlitchFixState("is enabled in " + settingsFilePath) // needs the tray (it may show a notification)
+
+	startWindowMemory() // needs the tray (it may show a notification) and the DPI awareness set further above
 
 	// if res := procWTSRegisterSessionNotification.Call(uintptr(mainMsgHwnd), NOTIFY_FOR_THIS_SESSION); res.Failed() {
 	if res := wincoe.WTSRegisterSessionNotification(hwnd, wincoe.NOTIFY_FOR_THIS_SESSION); res.Failed() {
