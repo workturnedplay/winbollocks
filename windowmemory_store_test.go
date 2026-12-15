@@ -630,3 +630,49 @@ func TestToggleOutcomeString(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestRejectedSectionKeepsItsSlots(t *testing.T) {
+	var slot windowSlot
+	if err := slot.set("L", testPlace); err != nil {
+		t.Fatal(err)
+	}
+	broken := mustParseRules(t, "[rule r1]\nexe = a.exe\nclass = C\ntitle = a^b\n")
+	if len(broken.Rules) != 0 || len(broken.ReservedIDs) != 1 {
+		t.Fatalf("the section must be rejected and its id reserved: %+v", broken)
+	}
+	st, problems := newWindowMemoryStore(broken, stateFileResult{Slots: map[string][]windowSlot{"r1": {slot}}})
+	if len(problems) != 0 {
+		t.Errorf("slots of a rejected section are kept, not reported as dropped: %v", problems)
+	}
+	if r, s := st.counts(); r != 0 || s != 0 {
+		t.Errorf("counts = %d/%d", r, s)
+	}
+
+	data, err := st.marshalState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := parseStateFile(data)
+	if err != nil || !reflect.DeepEqual(res.Slots["r1"], []windowSlot{slot}) {
+		t.Errorf("the orphan must be written back: %+v err=%v", res.Slots, err)
+	}
+	if !reflect.DeepEqual(st.clone().slotsByID(), st.slotsByID()) || len(st.slotsByID()["r1"]) != 1 {
+		t.Error("clone and slotsByID must both carry the orphans")
+	}
+
+	// Fixing the section hands the slots back to the rule.
+	fixed := mustParseRules(t, "[rule r1]\nexe = a.exe\nclass = C\ntitle = *\n")
+	st2, problems := newWindowMemoryStore(fixed, stateFileResult{Slots: st.slotsByID()})
+	if len(problems) != 0 || st2.ruleByID("r1") == nil || len(st2.ruleByID("r1").Slots) != 1 {
+		t.Errorf("fixed rule: problems=%v", problems)
+	}
+	if len(st2.orphanSlots) != 0 {
+		t.Errorf("no orphans must remain once the rule is valid: %+v", st2.orphanSlots)
+	}
+
+	// A rule that is simply gone from the file is still dropped, with a report.
+	_, problems = newWindowMemoryStore(rulesFileResult{}, stateFileResult{Slots: st.slotsByID()})
+	if len(problems) != 1 || !errors.Is(problems[0], errUnknownRule) {
+		t.Errorf("a deleted rule's slots must be reported as dropped: %v", problems)
+	}
+}

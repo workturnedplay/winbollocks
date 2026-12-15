@@ -97,10 +97,7 @@ func cloneStoredRule(r *storedRule) *storedRule {
 		return nil
 	}
 	c := *r
-	c.Slots = make([]windowSlot, len(r.Slots))
-	for i := range r.Slots {
-		c.Slots[i] = r.Slots[i].clone()
-	}
+	c.Slots = cloneSlots(r.Slots)
 	return &c
 }
 
@@ -496,30 +493,47 @@ func parseStateFile(data []byte) (stateFileResult, error) {
 	return res, nil
 }
 
+// ruleStateFromSlots is the JSON form of one rule's slots.
+func ruleStateFromSlots(slots []windowSlot) ruleStateJSON {
+	rs := ruleStateJSON{Slots: make([]slotStateJSON, 0, len(slots))}
+	for si := range slots {
+		entries := slots[si].Entries
+		js := slotStateJSON{Layouts: make([]layoutEntryJSON, 0, len(entries))}
+		for _, e := range entries {
+			js.Layouts = append(js.Layouts, layoutEntryJSON{
+				Layout: string(e.Layout),
+				Left:   e.Placement.Rect.Left,
+				Top:    e.Placement.Rect.Top,
+				Right:  e.Placement.Rect.Right,
+				Bottom: e.Placement.Rect.Bottom,
+				State:  e.Placement.State.String(),
+			})
+		}
+		rs.Slots = append(rs.Slots, js)
+	}
+	return rs
+}
+
 // marshalStateFile serializes the slots of rules (rules without slots are omitted).
 func marshalStateFile(rules []*storedRule) ([]byte, error) {
-	f := stateFileJSON{Version: stateFileVersion, Rules: make(map[string]ruleStateJSON, len(rules))}
+	return marshalStateFileWithOrphans(rules, nil)
+}
+
+// marshalStateFileWithOrphans is marshalStateFile plus the slots of rules whose section is currently rejected
+// (see windowMemoryStore.orphanSlots); an orphan id that is also a rule's is skipped, the rule wins.
+func marshalStateFileWithOrphans(rules []*storedRule, orphans map[string][]windowSlot) ([]byte, error) {
+	f := stateFileJSON{Version: stateFileVersion, Rules: make(map[string]ruleStateJSON, len(rules)+len(orphans))}
 	for _, r := range rules {
 		if r == nil || len(r.Slots) == 0 {
 			continue
 		}
-		rs := ruleStateJSON{Slots: make([]slotStateJSON, 0, len(r.Slots))}
-		for si := range r.Slots {
-			entries := r.Slots[si].Entries
-			js := slotStateJSON{Layouts: make([]layoutEntryJSON, 0, len(entries))}
-			for _, e := range entries {
-				js.Layouts = append(js.Layouts, layoutEntryJSON{
-					Layout: string(e.Layout),
-					Left:   e.Placement.Rect.Left,
-					Top:    e.Placement.Rect.Top,
-					Right:  e.Placement.Rect.Right,
-					Bottom: e.Placement.Rect.Bottom,
-					State:  e.Placement.State.String(),
-				})
-			}
-			rs.Slots = append(rs.Slots, js)
+		f.Rules[r.ID] = ruleStateFromSlots(r.Slots)
+	}
+	for id, slots := range orphans {
+		if _, taken := f.Rules[id]; taken || len(slots) == 0 {
+			continue
 		}
-		f.Rules[r.ID] = rs
+		f.Rules[id] = ruleStateFromSlots(slots)
 	}
 	out, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -535,6 +549,12 @@ func marshalStateFile(rules []*storedRule) ([]byte, error) {
 type windowMemoryStore struct {
 	rules       []*storedRule // in rules-file order; for a window matching several rules, the first one wins
 	reservedIDs map[string]struct{}
+
+	// orphanSlots are the remembered slots of rules whose section is in the rules file but currently rejected
+	// (the user is probably still fixing it): kept, and written back to the state file unchanged, so that fixing
+	// the section gives the rule its positions back instead of the next state write erasing them. Never contains
+	// an id that is also a rule's.
+	orphanSlots map[string][]windowSlot
 }
 
 // newWindowMemoryStore attaches the remembered slots to their rules. Slots whose rule doesn't exist (anymore)
@@ -554,16 +574,21 @@ func newWindowMemoryStore(rr rulesFileResult, st stateFileResult) (*windowMemory
 			continue
 		}
 		used[r.ID] = true
-		r.Slots = make([]windowSlot, len(slots))
-		for i := range slots {
-			r.Slots[i] = slots[i].clone()
-		}
+		r.Slots = cloneSlots(slots)
 	}
 	var problems []error
 	for _, id := range slices.Sorted(maps.Keys(st.Slots)) {
-		if !used[id] {
-			problems = append(problems, fmt.Errorf("state file has remembered positions for rule %q, which the rules file doesn't have (they are dropped when the state file is next written): %w", id, errUnknownRule))
+		if used[id] {
+			continue
 		}
+		if _, rejected := s.reservedIDs[id]; rejected {
+			if s.orphanSlots == nil {
+				s.orphanSlots = make(map[string][]windowSlot)
+			}
+			s.orphanSlots[id] = cloneSlots(st.Slots[id])
+			continue
+		}
+		problems = append(problems, fmt.Errorf("state file has remembered positions for rule %q, which the rules file doesn't have (they are dropped when the state file is next written): %w", id, errUnknownRule))
 	}
 	return s, problems
 }
@@ -629,6 +654,7 @@ func (s *windowMemoryStore) clone() *windowMemoryStore {
 	c := &windowMemoryStore{
 		rules:       make([]*storedRule, len(s.rules)),
 		reservedIDs: maps.Clone(s.reservedIDs),
+		orphanSlots: cloneSlotMap(s.orphanSlots),
 	}
 	for i, r := range s.rules {
 		c.rules[i] = cloneStoredRule(r)
@@ -636,11 +662,42 @@ func (s *windowMemoryStore) clone() *windowMemoryStore {
 	return c
 }
 
+// cloneSlotMap deep-copies a slots-by-rule-id map (nil for an empty one).
+func cloneSlotMap(m map[string][]windowSlot) map[string][]windowSlot {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string][]windowSlot, len(m))
+	for id, slots := range m {
+		out[id] = cloneSlots(slots)
+	}
+	return out
+}
+
+// slotsByID returns a deep copy of every remembered slot by rule id: the rules' own plus the orphans. It is the
+// "state" a reload of the rules file must start from (the in-memory slots are newer than the state file, which is
+// written debounced).
+func (s *windowMemoryStore) slotsByID() map[string][]windowSlot {
+	out := make(map[string][]windowSlot)
+	if s == nil {
+		return out
+	}
+	for id, slots := range s.orphanSlots {
+		out[id] = cloneSlots(slots)
+	}
+	for _, r := range s.rules {
+		if len(r.Slots) > 0 {
+			out[r.ID] = cloneSlots(r.Slots)
+		}
+	}
+	return out
+}
+
 func (s *windowMemoryStore) marshalState() ([]byte, error) {
 	if s == nil {
 		return nil, fmt.Errorf("marshalState: %w", errNilStore)
 	}
-	return marshalStateFile(s.rules)
+	return marshalStateFileWithOrphans(s.rules, s.orphanSlots)
 }
 
 // nextRuleID returns "r<N>" with N one more than the highest such number in use (rules and rejected sections).

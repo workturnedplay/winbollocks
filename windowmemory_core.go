@@ -586,6 +586,15 @@ func (s windowSlot) clone() windowSlot {
 	return windowSlot{Entries: slices.Clone(s.Entries)}
 }
 
+// cloneSlots deep-copies slots (never returns nil, so a rule always ends up with a usable, non-aliased slice).
+func cloneSlots(slots []windowSlot) []windowSlot {
+	out := make([]windowSlot, len(slots))
+	for i := range slots {
+		out[i] = slots[i].clone()
+	}
+	return out
+}
+
 /* ---------------- Rules ---------------- */
 
 // maxRuleIdentRunes bounds a rule's exe name and window class (MAX_PATH, and class names are at most 256).
@@ -691,10 +700,7 @@ func (r *windowRule) clone() *windowRule {
 		return nil
 	}
 	c := *r
-	c.Slots = make([]windowSlot, len(r.Slots))
-	for i := range r.Slots {
-		c.Slots[i] = r.Slots[i].clone()
-	}
+	c.Slots = cloneSlots(r.Slots)
 	return &c
 }
 

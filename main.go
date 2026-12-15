@@ -7384,6 +7384,13 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 
 	case WM_INJECT_SEQUENCE:
 		//avoids injecting from the hook
+		if wParam > math.MaxUint16 {
+			// keyboardProc only ever posts VK_LWIN/VK_RWIN here, so this can't happen; refuse instead of truncating
+			// it into a valid-looking virtual-key code (injectShiftTapThenWinUp would panic on a non-Win key).
+			logf("WM_INJECT_SEQUENCE: ignoring wParam 0x%X, it doesn't fit a virtual-key code", wParam)
+			return 0
+		}
+		// #nosec G115 -- range-checked just above
 		which := uint16(wParam)        // ie. uint16(vk))
 		injectShiftTapThenWinUp(which) // it's correct casting, as per AI.
 		return 0
@@ -8039,6 +8046,12 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		return 0
 
 	case WM_EXIT_VIA_CTRL_C:
+		if wParam > math.MaxUint32 {
+			// ctrlCHandler posts a uint32 here, so this can't happen; still never truncate it into a valid-looking event.
+			exitf(129, "exit via unknown event %d", wParam)
+			unreachable()
+		}
+		// #nosec G115 -- range-checked just above
 		var ctrlType uint32 = uint32(wParam)
 		switch ctrlType {
 		//case 0, 2: // CTRL_C_EVENT, CTRL_CLOSE_EVENT
