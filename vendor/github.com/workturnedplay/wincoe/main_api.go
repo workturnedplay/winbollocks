@@ -5954,6 +5954,7 @@ const (
 	EVENT_SYSTEM_FOREGROUND   uint32 = 0x0003
 	EVENT_SYSTEM_CAPTURESTART uint32 = 0x0008 // a window acquired mouse capture
 	EVENT_SYSTEM_CAPTUREEND   uint32 = 0x0009 // mouse capture was released
+	EVENT_SYSTEM_MOVESIZEEND  uint32 = 0x000B // a window's modal move/resize loop (user dragging its title bar or border) ended
 
 	// Console events (received because hook range 0x0003–0x8005 spans 0x4xxx)
 	EVENT_CONSOLE_UPDATE_REGION uint32 = 0x4002

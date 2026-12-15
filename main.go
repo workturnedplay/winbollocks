@@ -10741,7 +10741,7 @@ func getProcessNameFast(pid uint32) string {
 
 // InternalGetWindowText is a "non-blocking" call. It reads from the Desktop Heap (kernel memory) rather than sending a WM_GETTEXT message.
 // This prevents your program from freezing when Regedit is too busy to respond to messages.
-func getWindowTextFast(hwnd windows.Handle) string {
+func readWindowTitle(hwnd windows.Handle) (string, error) {
 	buf := make([]uint16, 512)
 
 	// // Clear the error state first: InternalGetWindowText returning 0 for a
@@ -10769,12 +10769,22 @@ func getWindowTextFast(hwnd windows.Handle) string {
 		// completed successfully."), so a plain `!= nil` check misreports every
 		// genuinely empty title as a failure. CallStatusFailed() handles that.
 		if res1.CallStatusFailed() {
-			logf("getWindowTextFast: InternalGetWindowText failed for HWND=0x%X, err: %v", hwnd, res1.CallStatus)
-			return "<failed>"
+			return "", fmt.Errorf("readWindowTitle: InternalGetWindowText failed for HWND=0x%X: %w", hwnd, res1.CallStatus)
 		}
-		return "" // genuinely empty title, not a failure
+		return "", nil // genuinely empty title, not a failure
 	}
-	return windows.UTF16ToString(buf[:min(int(length), len(buf))])
+	return windows.UTF16ToString(buf[:min(int(length), len(buf))]), nil
+}
+
+// getWindowTextFast is readWindowTitle for callers that only want something printable: a failed read is logged
+// and shown as "<failed>". Anything that must tell a failed read from a real title must use readWindowTitle.
+func getWindowTextFast(hwnd windows.Handle) string {
+	title, err := readWindowTitle(hwnd)
+	if err != nil {
+		logf("getWindowTextFast: %v", err)
+		return "<failed>"
+	}
+	return title
 }
 
 // Package-level. Non-nil = capture is currently held for that session pointer.
