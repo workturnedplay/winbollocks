@@ -214,13 +214,7 @@ func TestRulesChanged(t *testing.T) {
 	if changed, _, err := f.rulesChanged(stamp); err != nil || changed {
 		t.Errorf("nothing changed: %v %v", changed, err)
 	}
-	raw, err := os.ReadFile(f.rulesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(f.rulesPath, append(raw, []byte("# edited by the user\n")...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+
 	appendToTestFile(t, f.rulesPath, "# edited by the user\n")
 	changed, cur, err := f.rulesChanged(stamp)
 	if err != nil || !changed || cur.equal(stamp) {
