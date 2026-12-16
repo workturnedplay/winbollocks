@@ -438,13 +438,7 @@ func TestStartFailureKeepsManagerNotReady(t *testing.T) {
 func TestStartPersistAndShutdown(t *testing.T) {
 	files := newTestMemoryFiles(t)
 	st, _ := registeredStore(t, files, "Untitled - Notepad")
-	data, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := files.writeState(data); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteState(t, files, st)
 
 	m := newManagerOnFiles(t, files, newFakeSource())
 	if err := m.start(); err != nil {
@@ -477,13 +471,7 @@ func TestStartPersistAndShutdown(t *testing.T) {
 func TestReloadRulesIfChanged(t *testing.T) {
 	files := newTestMemoryFiles(t)
 	st, _ := registeredStore(t, files, "Untitled - Notepad")
-	data, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := files.writeState(data); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteState(t, files, st)
 	m := newManagerOnFiles(t, files, newFakeSource())
 	clock := time.Unix(1_000_000, 0)
 	m.now = func() time.Time { return clock }
@@ -493,7 +481,7 @@ func TestReloadRulesIfChanged(t *testing.T) {
 	if err := m.claim(5, slotRef{"r1", 0}); err != nil {
 		t.Fatal(err)
 	}
-
+	appendToTestFile(t, files.rulesPath, "# a comment from the user\n")
 	if reloaded, err := m.reloadRulesIfChanged(); err != nil || reloaded {
 		t.Fatalf("unchanged file: %v %v", reloaded, err)
 	}
@@ -540,9 +528,7 @@ func TestReloadRulesIfChanged(t *testing.T) {
 	if err := os.Remove(files.rulesPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(files.rulesPath, []byte(rulesFileHeader), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, files.rulesPath, []byte(rulesFileHeader))
 	clock = clock.Add(rulesReloadRetryInterval + time.Second)
 	if reloaded, err := m.reloadRulesIfChanged(); err != nil || !reloaded {
 		t.Fatalf("fixed file: %v %v", reloaded, err)

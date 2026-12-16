@@ -67,6 +67,40 @@ func snapshotAt(t *testing.T, left int32) *windowMemoryStore {
 	return st
 }
 
+// mustSucceed stops the test if err isn't nil.
+func mustSucceed(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustWriteFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	mustSucceed(t, os.WriteFile(path, data, 0o600))
+}
+
+func mustMarshalState(t *testing.T, st *windowMemoryStore) []byte {
+	t.Helper()
+	data, err := st.marshalState()
+	mustSucceed(t, err)
+	return data
+}
+
+// mustWriteState writes st's state file through f, the way the state writer does.
+func mustWriteState(t *testing.T, f *windowMemoryFiles, st *windowMemoryStore) {
+	t.Helper()
+	mustSucceed(t, f.writeState(mustMarshalState(t, st)))
+}
+
+// appendToTestFile appends text to the existing file at path, like a user editing it.
+func appendToTestFile(t *testing.T, path, text string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	mustSucceed(t, err)
+	mustWriteFile(t, path, append(raw, text...))
+}
+
 // stateLeft returns the Left of rule r1's slot 0 as the state file currently has it (ok false if it isn't there/parsable).
 func stateLeft(f *windowMemoryFiles) (int32, bool) {
 	data, err := os.ReadFile(f.statePath)
@@ -87,9 +121,7 @@ func TestReadFileLimited(t *testing.T) {
 		t.Errorf("a missing file is no error: %v %v %+v", data, err, stamp)
 	}
 	p := filepath.Join(dir, "f")
-	if err := os.WriteFile(p, []byte("0123456789"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, p, []byte("0123456789"))
 	if data, stamp, err := readFileLimited(p, 10); err != nil || string(data) != "0123456789" || !stamp.Exists || stamp.Size != 10 {
 		t.Errorf("exactly the limit: %q %+v err=%v", data, stamp, err)
 	}
@@ -140,11 +172,11 @@ func TestRulesFileAppendAndRemove(t *testing.T) {
 		t.Errorf("after append: %+v (stamp from append %+v)", load, stamp)
 	}
 
-	if _, err := f.appendRuleToFile(st.ruleByID("r1"), ""); !errors.Is(err, errDuplicateRuleID) {
-		t.Errorf("appending an id the file already has: %v", err)
+	if _, dupErr := f.appendRuleToFile(st.ruleByID("r1"), ""); !errors.Is(dupErr, errDuplicateRuleID) {
+		t.Errorf("appending an id the file already has: %v", dupErr)
 	}
-	if _, err := f.appendRuleToFile(nil, ""); !errors.Is(err, errInvalidRule) {
-		t.Errorf("nil rule: %v", err)
+	if _, nilErr := f.appendRuleToFile(nil, ""); !errors.Is(nilErr, errInvalidRule) {
+		t.Errorf("nil rule: %v", nilErr)
 	}
 
 	removedStamp, err := f.removeRuleFromFile("R1")
@@ -189,6 +221,7 @@ func TestRulesChanged(t *testing.T) {
 	if err := os.WriteFile(f.rulesPath, append(raw, []byte("# edited by the user\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	appendToTestFile(t, f.rulesPath, "# edited by the user\n")
 	changed, cur, err := f.rulesChanged(stamp)
 	if err != nil || !changed || cur.equal(stamp) {
 		t.Errorf("an edit must be noticed: %v %+v err=%v", changed, cur, err)
@@ -198,13 +231,7 @@ func TestRulesChanged(t *testing.T) {
 func TestLoadAllRestoresStateFromDisk(t *testing.T) {
 	f := newTestMemoryFiles(t)
 	st, _ := registeredStore(t, f, "Untitled - Notepad")
-	data, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.writeState(data); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteState(t, f, st)
 	load, err := f.loadAll()
 	if err != nil {
 		t.Fatal(err)
@@ -217,24 +244,12 @@ func TestLoadAllRestoresStateFromDisk(t *testing.T) {
 func TestStateLeftoverStagingIsTheNewestCopy(t *testing.T) {
 	f := newTestMemoryFiles(t)
 	st, _ := registeredStore(t, f, "Untitled - Notepad")
-	oldData, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.ruleByID("r1").Slots[0].set("L", windowPlacement{Rect: testRect(300, 300, 900, 800), State: windowStateNormal}); err != nil {
-		t.Fatal(err)
-	}
-	newData, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
+	oldData := mustMarshalState(t, st)
+	mustSucceed(t, st.ruleByID("r1").Slots[0].set("L", windowPlacement{Rect: testRect(300, 300, 900, 800), State: windowStateNormal}))
+	newData := mustMarshalState(t, st)
 	staging := stagingPathOf(f.statePath)
-	if err := os.WriteFile(f.statePath, oldData, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(staging, newData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, f.statePath, oldData)
+	mustWriteFile(t, staging, newData)
 
 	load, err := f.loadAll()
 	if err != nil {
@@ -258,17 +273,10 @@ func TestStateLeftoverStagingIsTheNewestCopy(t *testing.T) {
 func TestUnusableLeftoverStagingIsIgnoredAndLeftAlone(t *testing.T) {
 	f := newTestMemoryFiles(t)
 	st, _ := registeredStore(t, f, "Untitled - Notepad")
-	data, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustMarshalState(t, st)
 	staging := stagingPathOf(f.statePath)
-	if err := os.WriteFile(f.statePath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(staging, []byte(`{"version": 1, "rul`), 0o600); err != nil { // cut off mid-write
-		t.Fatal(err)
-	}
+	mustWriteFile(t, f.statePath, data)
+	mustWriteFile(t, staging, []byte(`{"version": 1, "rul`)) // cut off mid-write
 	load, err := f.loadAll()
 	if err != nil {
 		t.Fatal(err)
@@ -299,9 +307,7 @@ func TestUnusableStateFileIsMovedAside(t *testing.T) {
 		"wrong type": []byte(`[1,2,3]`),
 	} {
 		f := newTestMemoryFiles(t)
-		if err := os.WriteFile(f.statePath, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustWriteFile(t, f.statePath, content)
 		load, err := f.loadAll()
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -325,9 +331,7 @@ func TestReloadRulesKeepsSlotsOfRejectedSection(t *testing.T) {
 	st, stamp := registeredStore(t, f, "Untitled - Notepad")
 
 	const broken = "[rule r1]\nexe = notepad.exe\nclass = Notepad\ntitle = a^b\n"
-	if err := os.WriteFile(f.rulesPath, []byte(broken), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, f.rulesPath, []byte(broken))
 	if changed, _, err := f.rulesChanged(stamp); err != nil || !changed {
 		t.Fatalf("the edit must be noticed: %v %v", changed, err)
 	}
@@ -338,18 +342,13 @@ func TestReloadRulesKeepsSlotsOfRejectedSection(t *testing.T) {
 	if load.Store.ruleByID("r1") != nil || len(load.Problems) == 0 {
 		t.Errorf("the broken section must be rejected and reported: %+v", load.Problems)
 	}
-	data, err := load.Store.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res, err := parseStateFile(data); err != nil || len(res.Slots["r1"]) != 1 {
-		t.Errorf("the slots must survive while the section is broken: %+v err=%v", res.Slots, err)
+	data := mustMarshalState(t, load.Store)
+	if res, parseErr := parseStateFile(data); parseErr != nil || len(res.Slots["r1"]) != 1 {
+		t.Errorf("the slots must survive while the section is broken: %+v err=%v", res.Slots, parseErr)
 	}
 
 	const fixed = "[rule r1]\nexe = notepad.exe\nclass = Notepad\ntitle = *\n"
-	if err := os.WriteFile(f.rulesPath, []byte(fixed), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteFile(t, f.rulesPath, []byte(fixed))
 	load, err = f.reloadRules(load.Store)
 	if err != nil || load.Store.ruleByID("r1") == nil || len(load.Store.ruleByID("r1").Slots) != 1 {
 		t.Errorf("fixing the section must give the rule its slots back: err=%v problems=%v", err, load.Problems)

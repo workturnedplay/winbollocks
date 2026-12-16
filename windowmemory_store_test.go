@@ -648,10 +648,7 @@ func TestRejectedSectionKeepsItsSlots(t *testing.T) {
 		t.Errorf("counts = %d/%d", r, s)
 	}
 
-	data, err := st.marshalState()
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := mustMarshalState(t, st)
 	res, err := parseStateFile(data)
 	if err != nil || !reflect.DeepEqual(res.Slots["r1"], []windowSlot{slot}) {
 		t.Errorf("the orphan must be written back: %+v err=%v", res.Slots, err)
