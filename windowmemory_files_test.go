@@ -77,7 +77,7 @@ func mustSucceed(t *testing.T, err error) {
 
 func mustWriteFile(t *testing.T, path string, data []byte) {
 	t.Helper()
-	mustSucceed(t, os.WriteFile(path, data, 0o600))
+	mustSucceed(t, os.WriteFile(path, data, 0o600)) //nolint:gosec // G703: test-only, every caller passes a path under t.TempDir()
 }
 
 func mustMarshalState(t *testing.T, st *windowMemoryStore) []byte {
@@ -477,13 +477,22 @@ func TestStateWriterReportsBackgroundFailures(t *testing.T) {
 func TestStateWriterConcurrentSubmits(t *testing.T) {
 	f := newTestMemoryFiles(t)
 	w := newTestWriter(t, f, 5*time.Millisecond, 50*time.Millisecond, make(chan error, 64))
+	// Built up front: snapshotAt can call t.Fatal, which is only allowed on the test goroutine.
+	var snaps [4][25]*windowMemoryStore
+	left := int32(0)
+	for g := range snaps {
+		for i := range snaps[g] {
+			snaps[g][i] = snapshotAt(t, left)
+			left++
+		}
+	}
 	var wg sync.WaitGroup
-	for g := int32(0); g < 4; g++ {
+	for g := range snaps {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := int32(0); i < 25; i++ {
-				if err := w.Submit(snapshotAt(t, g*100+i)); err != nil {
+			for _, snap := range snaps[g] {
+				if err := w.Submit(snap); err != nil {
 					t.Error(err)
 					return
 				}

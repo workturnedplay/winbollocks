@@ -481,18 +481,11 @@ func TestReloadRulesIfChanged(t *testing.T) {
 	if err := m.claim(5, slotRef{"r1", 0}); err != nil {
 		t.Fatal(err)
 	}
-	appendToTestFile(t, files.rulesPath, "# a comment from the user\n")
 	if reloaded, err := m.reloadRulesIfChanged(); err != nil || reloaded {
 		t.Fatalf("unchanged file: %v %v", reloaded, err)
 	}
 
-	raw, err := os.ReadFile(files.rulesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(files.rulesPath, append(raw, []byte("# a comment from the user\n")...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	appendToTestFile(t, files.rulesPath, "# a comment from the user\n")
 	if reloaded, err := m.reloadRulesIfChanged(); err != nil || !reloaded {
 		t.Fatalf("edited file: %v %v", reloaded, err)
 	}
