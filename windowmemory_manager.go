@@ -19,9 +19,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"maps"
-	"math"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -69,10 +66,16 @@ type windowMemoryManager struct {
 
 	// claims: which live window holds which slot (never persisted: HWNDs mean nothing across runs). A window
 	// holds at most one slot and a slot is held by at most one window.
-	claims map[windows.Handle]slotRef
+	claims map[windows.Handle]*claimState
 
 	problemCount int
 	lastProblem  string
+
+	// The scan engine's state, see windowmemory_scan.go.
+	scanning     bool
+	scanOffset   int // where the next scan starts in the window list, after one that ran out of time
+	hints        map[windows.Handle]struct{}
+	openProblems map[scanProblemKey]string // reported failures that haven't cleared yet
 }
 
 func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter, src windowSource) (*windowMemoryManager, error) {
@@ -80,11 +83,13 @@ func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter,
 		return nil, fmt.Errorf("newWindowMemoryManager: nil files, writer or source: %w", errManagerSetup)
 	}
 	return &windowMemoryManager{
-		files:  files,
-		writer: writer,
-		src:    src,
-		now:    time.Now,
-		claims: make(map[windows.Handle]slotRef),
+		files:        files,
+		writer:       writer,
+		src:          src,
+		now:          time.Now,
+		claims:       make(map[windows.Handle]*claimState),
+		hints:        make(map[windows.Handle]struct{}),
+		openProblems: make(map[scanProblemKey]string),
 	}, nil
 }
 
@@ -214,8 +219,8 @@ func (m *windowMemoryManager) shutdown() error {
 
 /* ---------------- Claims ---------------- */
 
-// claim records that hwnd holds the slot ref.
-func (m *windowMemoryManager) claim(hwnd windows.Handle, ref slotRef) error {
+// claim records that hwnd holds the slot ref. owner is what its later rechecks compare against.
+func (m *windowMemoryManager) claim(hwnd windows.Handle, ref slotRef, owner claimOwner) error {
 	if hwnd == 0 {
 		return fmt.Errorf("claim: HWND is 0: %w", errInvalidClaim)
 	}
@@ -227,14 +232,14 @@ func (m *windowMemoryManager) claim(hwnd windows.Handle, ref slotRef) error {
 		return fmt.Errorf("claim: rule %q has %d slot(s), not slot %d: %w", ref.RuleID, len(rule.Slots), ref.Slot, errBadSlotIndex)
 	}
 	if cur, held := m.claims[hwnd]; held {
-		return fmt.Errorf("claim: HWND=0x%X already holds rule %q slot %d: %w", hwnd, cur.RuleID, cur.Slot, errWindowAlreadyClaim)
+		return fmt.Errorf("claim: HWND=0x%X already holds rule %q slot %d: %w", hwnd, cur.ref.RuleID, cur.ref.Slot, errWindowAlreadyClaim)
 	}
-	for other, r := range m.claims {
-		if r == ref {
+	for other, c := range m.claims {
+		if c.ref == ref {
 			return fmt.Errorf("claim: rule %q slot %d is held by HWND=0x%X: %w", ref.RuleID, ref.Slot, other, errSlotAlreadyClaimed)
 		}
 	}
-	m.claims[hwnd] = ref
+	m.claims[hwnd] = &claimState{ref: ref, owner: owner}
 	return nil
 }
 
@@ -248,9 +253,9 @@ func (m *windowMemoryManager) release(hwnd windows.Handle) bool {
 // claimedSlotsOf returns which slots of rule ruleID are held by a live window.
 func (m *windowMemoryManager) claimedSlotsOf(ruleID string) map[int]bool {
 	out := make(map[int]bool)
-	for _, ref := range m.claims {
-		if ref.RuleID == ruleID {
-			out[ref.Slot] = true
+	for _, cl := range m.claims {
+		if cl.ref.RuleID == ruleID {
+			out[cl.ref.Slot] = true
 		}
 	}
 	return out
@@ -260,17 +265,16 @@ func (m *windowMemoryManager) claimedSlotsOf(ruleID string) map[int]bool {
 // renumbers the slots after it): the window that held it, if any, is released and returned; the claims on
 // higher slots move down by one.
 func (m *windowMemoryManager) afterSlotRemoved(ruleID string, removed int) (released windows.Handle) {
-	for hwnd, ref := range m.claims {
-		if ref.RuleID != ruleID {
+	for hwnd, cl := range m.claims {
+		if cl.ref.RuleID != ruleID {
 			continue
 		}
 		switch {
-		case ref.Slot == removed:
+		case cl.ref.Slot == removed:
 			released = hwnd
 			delete(m.claims, hwnd)
-		case ref.Slot > removed:
-			ref.Slot--
-			m.claims[hwnd] = ref
+		case cl.ref.Slot > removed:
+			cl.ref.Slot--
 		}
 	}
 	return released
@@ -279,8 +283,8 @@ func (m *windowMemoryManager) afterSlotRemoved(ruleID string, removed int) (rele
 // dropClaimsOfRule releases every window holding a slot of rule ruleID and returns how many there were.
 func (m *windowMemoryManager) dropClaimsOfRule(ruleID string) int {
 	n := 0
-	for hwnd, ref := range m.claims {
-		if ref.RuleID == ruleID {
+	for hwnd, cl := range m.claims {
+		if cl.ref.RuleID == ruleID {
 			delete(m.claims, hwnd)
 			n++
 		}
@@ -291,9 +295,9 @@ func (m *windowMemoryManager) dropClaimsOfRule(ruleID string) int {
 // pruneClaimsToStore drops the claims whose rule or slot doesn't exist in the current store.
 func (m *windowMemoryManager) pruneClaimsToStore() int {
 	n := 0
-	for hwnd, ref := range m.claims {
-		rule := m.store.ruleByID(ref.RuleID)
-		if rule == nil || ref.Slot < 0 || ref.Slot >= len(rule.Slots) {
+	for hwnd, cl := range m.claims {
+		rule := m.store.ruleByID(cl.ref.RuleID)
+		if rule == nil || cl.ref.Slot < 0 || cl.ref.Slot >= len(rule.Slots) {
 			delete(m.claims, hwnd)
 			n++
 		}
@@ -354,99 +358,9 @@ type claimedWindow struct {
 // assignReport is the outcome of assignOpenWindows.
 type assignReport struct {
 	Claimed  []claimedWindow
-	Scanned  int // visible top-level windows looked at
-	Matched  int // windows covered by a rule (whether or not a slot was free for them)
-	Problems []error
-}
-
-// assignOpenWindows pairs the windows that are open right now with the free slots of the rules covering them, by
-// proximity to where each slot remembers its window (assignSlots), and claims those slots. It moves nothing: what
-// happens to a claimed window is the restore's business. Windows that are fullscreen, ours, already claimed, or
-// without a free slot are left unclaimed. A failure to read one window is a Problem, not an error; an error means
-// the whole pass couldn't be done (no layout).
-func (m *windowMemoryManager) assignOpenWindows() (assignReport, error) {
-	var rep assignReport
-	if !m.ready {
-		return rep, fmt.Errorf("assignOpenWindows: %w", errManagerNotReady)
-	}
-	classes := m.store.classNames()
-	if len(classes) == 0 {
-		return rep, nil
-	}
-	layout, _, err := m.src.layout()
-	if err != nil {
-		return rep, fmt.Errorf("assignOpenWindows: %w", err)
-	}
-	hwnds, walkErr := m.src.topLevelWindows(maxZOrderWalkSteps)
-	if walkErr != nil {
-		rep.Problems = append(rep.Problems, fmt.Errorf("assignOpenWindows: %w", walkErr))
-	}
-
-	type candidateInfo struct {
-		hwnd windows.Handle
-		snap windowSnapshot
-	}
-	byRule := make(map[string][]slotCandidate)
-	info := make(map[uintptr]candidateInfo)
-	for _, hwnd := range hwnds {
-		rep.Scanned++
-		if m.src.isOwn(hwnd) {
-			continue
-		}
-		if _, held := m.claims[hwnd]; held {
-			continue
-		}
-		who, relevant, identErr := m.identify(hwnd, classes)
-		if identErr != nil {
-			rep.Problems = append(rep.Problems, fmt.Errorf("assignOpenWindows: HWND=0x%X: %w", hwnd, identErr))
-			continue
-		}
-		if !relevant {
-			continue
-		}
-		rule := m.store.matchRule(who)
-		if rule == nil {
-			continue
-		}
-		snap, snapErr := m.src.snapshot(hwnd)
-		if snapErr != nil {
-			rep.Problems = append(rep.Problems, fmt.Errorf("assignOpenWindows: HWND=0x%X: %w", hwnd, snapErr))
-			continue
-		}
-		if snap.Fullscreen {
-			continue
-		}
-		rep.Matched++
-		order, orderErr := m.src.startOrder(hwnd)
-		if orderErr != nil {
-			order = math.MaxUint64 // can't tell how old it is: it goes last among equals
-			rep.Problems = append(rep.Problems, fmt.Errorf("assignOpenWindows: HWND=0x%X: %w", hwnd, orderErr))
-		}
-		byRule[rule.ID] = append(byRule[rule.ID], slotCandidate{ID: uintptr(hwnd), Order: order, Rect: snap.Rect})
-		info[uintptr(hwnd)] = candidateInfo{hwnd: hwnd, snap: snap}
-	}
-
-	for _, ruleID := range slices.Sorted(maps.Keys(byRule)) {
-		rule := m.store.ruleByID(ruleID)
-		if rule == nil {
-			continue // can't happen: matchRule just returned it
-		}
-		free := slotAnchorsFor(&rule.windowRule, m.claimedSlotsOf(ruleID), layout)
-		for _, a := range assignSlots(free, byRule[ruleID]) {
-			ci, ok := info[a.ID]
-			if !ok {
-				rep.Problems = append(rep.Problems, fmt.Errorf("assignOpenWindows: rule %q: assigned an unknown window 0x%X: %w", ruleID, a.ID, errInvalidClaim))
-				continue
-			}
-			ref := slotRef{RuleID: ruleID, Slot: a.Slot}
-			if claimErr := m.claim(ci.hwnd, ref); claimErr != nil {
-				rep.Problems = append(rep.Problems, fmt.Errorf("assignOpenWindows: %w", claimErr))
-				continue
-			}
-			rep.Claimed = append(rep.Claimed, claimedWindow{Hwnd: ci.hwnd, Ref: ref, Snap: ci.snap})
-		}
-	}
-	return rep, nil
+	Scanned  int     // visible top-level windows looked at
+	Matched  int     // windows covered by a rule (whether or not a slot was free for them)
+	Problems []error // only the failures not already reported by an earlier pass
 }
 
 /* ---------------- The live instance ---------------- */
@@ -497,14 +411,16 @@ func startWindowMemory() {
 	}
 	m.reportProblems("startup window matching", rep.Problems)
 	st := m.status()
-	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d got their spot back",
+	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d claimed a spot (nothing is moved yet)",
 		st.Rules, st.Slots, rep.Scanned, rep.Matched, len(rep.Claimed))
+	armWindowScanTimer()
 }
 
 // stopWindowMemory flushes and stops the feature. Idempotent.
 func stopWindowMemory() {
 	m := windowMemory
 	windowMemory = nil
+	stopWindowScanTimers()
 	if m == nil {
 		return
 	}

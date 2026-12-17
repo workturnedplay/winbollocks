@@ -41,6 +41,7 @@ var (
 	errWindowClassUnreadable = errors.New("the window's class name can't be read")
 	errWindowTitleUnreadable = errors.New("the window's title can't be read")
 	errWindowStateUnreadable = errors.New("the window's placement can't be read")
+	errWindowPIDUnreadable   = errors.New("the window's process id can't be read")
 )
 
 // showCmdShowMinimized is SW_SHOWMINIMIZED, the WINDOWPLACEMENT.ShowCmd of a minimized window (wincoe has no such const).
@@ -70,17 +71,26 @@ func readWindowClass(hwnd windows.Handle) (string, error) {
 	return class, nil
 }
 
-// readWindowExeName returns the exe BASE name of hwnd's process. Every failure wraps errProcessNameUnreadable.
-func readWindowExeName(hwnd windows.Handle) (string, error) {
+// readWindowPID returns the id of hwnd's process. Every failure wraps errWindowPIDUnreadable.
+func readWindowPID(hwnd windows.Handle) (uint32, error) {
 	if hwnd == 0 {
-		return "", fmt.Errorf("readWindowExeName: HWND is 0: %w", errProcessNameUnreadable)
+		return 0, fmt.Errorf("readWindowPID: HWND is 0: %w", errWindowPIDUnreadable)
 	}
 	var pid uint32
 	if _, res := wincoe.GetWindowThreadProcessId(hwnd, &pid); res.Failed() {
-		return "", fmt.Errorf("readWindowExeName: GetWindowThreadProcessId(HWND=0x%X) failed: %w: %w", hwnd, errProcessNameUnreadable, res.Err)
+		return 0, fmt.Errorf("readWindowPID: GetWindowThreadProcessId(HWND=0x%X) failed: %w: %w", hwnd, errWindowPIDUnreadable, res.Err)
 	}
 	if pid == 0 {
-		return "", fmt.Errorf("readWindowExeName: HWND=0x%X reported PID 0: %w", hwnd, errProcessNameUnreadable)
+		return 0, fmt.Errorf("readWindowPID: HWND=0x%X reported PID 0: %w", hwnd, errWindowPIDUnreadable)
+	}
+	return pid, nil
+}
+
+// readWindowExeName returns the exe BASE name of hwnd's process. Every failure wraps errProcessNameUnreadable.
+func readWindowExeName(hwnd windows.Handle) (string, error) {
+	pid, err := readWindowPID(hwnd)
+	if err != nil {
+		return "", fmt.Errorf("readWindowExeName: %w: %w", errProcessNameUnreadable, err)
 	}
 	path, err := wincoe.ExePathFromPID(pid)
 	if err != nil {

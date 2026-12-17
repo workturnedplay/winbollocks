@@ -7155,6 +7155,12 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		case shellSendToBackRecheckTimerID:
 			runShellSendToBackRecheck()
 			return 0
+		case windowScanTimerID:
+			runWindowScanTimer()
+			return 0
+		case windowHintTimerID:
+			runWindowHintTimer()
+			return 0
 		case refusalOverlayTimerID:
 			disarmMainThreadTimer(refusalOverlayTimerID, &refusalOverlayTimerArmed, "refusal overlay")
 			// Only hide our own notice; a resize overlay may have replaced it meanwhile.
@@ -10572,6 +10578,12 @@ func winEventProc(hWinEventHook windows.Handle, event uint32, hwnd windows.Handl
 	if untrackedEvent {
 		// Return early if it's an event we aren't tracking to keep logs clean
 		return 0
+	}
+
+	// A window (or a control, resolved to its top-level window later) became visible: let the window position
+	// memory look at it soon instead of at its next periodic scan.
+	if event == wincoe.EVENT_OBJECT_SHOW && idChild == 0 {
+		noteWindowShown(hwnd)
 	}
 
 	// --- THE RECONCILIATION TRIGGER ---

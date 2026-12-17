@@ -50,6 +50,14 @@ type windowSource interface {
 	// isOwn reports whether the window belongs to winbollocks itself (tray, overlays...): never remembered.
 	isOwn(hwnd windows.Handle) bool
 
+	// processID returns the id of the window's process, to notice a reused HWND.
+	processID(hwnd windows.Handle) (uint32, error)
+
+	// root returns the top-level window hwnd belongs to (itself if it is one).
+	root(hwnd windows.Handle) (windows.Handle, error)
+
+	isVisible(hwnd windows.Handle) bool
+
 	// startOrder orders windows of equal merit, lower first: the start time of the window's process, so the
 	// older process wins a tie when windows are paired with slots, see assignSlots.
 	startOrder(hwnd windows.Handle) (uint64, error)
@@ -145,13 +153,28 @@ func (win32WindowSource) isAlive(hwnd windows.Handle) bool { return wincoe.IsWin
 
 func (win32WindowSource) isOwn(hwnd windows.Handle) bool { return isOwnWindow(hwnd) }
 
-func (win32WindowSource) startOrder(hwnd windows.Handle) (uint64, error) {
-	var pid uint32
-	if _, res := wincoe.GetWindowThreadProcessId(hwnd, &pid); res.Failed() {
-		return 0, fmt.Errorf("startOrder: GetWindowThreadProcessId(HWND=0x%X) failed: %w: %w", hwnd, errProcessTimesUnreadable, res.Err)
+func (win32WindowSource) processID(hwnd windows.Handle) (uint32, error) {
+	pid, err := readWindowPID(hwnd)
+	if err != nil {
+		return 0, fmt.Errorf("processID: %w", err)
 	}
-	if pid == 0 {
-		return 0, fmt.Errorf("startOrder: HWND=0x%X reported PID 0: %w", hwnd, errProcessTimesUnreadable)
+	return pid, nil
+}
+
+func (win32WindowSource) root(hwnd windows.Handle) (windows.Handle, error) {
+	top, err := wincoe.GetAncestorChecked(hwnd, wincoe.GA_ROOT)
+	if err != nil {
+		return 0, fmt.Errorf("root: %w", err)
+	}
+	return top, nil
+}
+
+func (win32WindowSource) isVisible(hwnd windows.Handle) bool { return wincoe.IsWindowVisible(hwnd) }
+
+func (win32WindowSource) startOrder(hwnd windows.Handle) (uint64, error) {
+	pid, err := readWindowPID(hwnd)
+	if err != nil {
+		return 0, fmt.Errorf("startOrder: %w: %w", errProcessTimesUnreadable, err)
 	}
 	order, err := processCreationOrder(pid)
 	if err != nil {

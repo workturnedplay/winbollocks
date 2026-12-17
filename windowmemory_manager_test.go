@@ -24,7 +24,9 @@ type fakeWindow struct {
 	own, dead         bool
 	classErr, exeErr  error
 	titleErr, snapErr error
-	orderErr          error
+	orderErr, pidErr  error
+	pid               uint32
+	rootHwnd          windows.Handle // 0: the window is top-level itself
 }
 
 type fakeSource struct {
@@ -178,8 +180,11 @@ func newTestManager(t *testing.T, rulesText string, slots map[string][]windowSlo
 }
 
 func claimOf(m *windowMemoryManager, h windows.Handle) (slotRef, bool) {
-	r, ok := m.claims[h]
-	return r, ok
+	cl, ok := m.claims[h]
+	if !ok {
+		return slotRef{}, false
+	}
+	return cl.ref, true
 }
 
 /* ---------------- tests: startup assignment ---------------- */
@@ -347,24 +352,25 @@ func TestClaimRules(t *testing.T) {
 	two := []windowSlot{slotAtRect(t, "L", snapAt(0, 0, 100, 100)), slotAtRect(t, "L", snapAt(200, 0, 300, 100))}
 	m := newTestManager(t, testNotepadRules, map[string][]windowSlot{"r1": two}, newFakeSource())
 
-	if err := m.claim(0, slotRef{"r1", 0}); !errors.Is(err, errInvalidClaim) {
+	claim := func(h windows.Handle, ref slotRef) error { return m.claim(h, ref, claimOwner{}) }
+	if err := claim(0, slotRef{"r1", 0}); !errors.Is(err, errInvalidClaim) {
 		t.Errorf("HWND 0: %v", err)
 	}
-	if err := m.claim(1, slotRef{"nope", 0}); !errors.Is(err, errUnknownRule) {
+	if err := claim(1, slotRef{"nope", 0}); !errors.Is(err, errUnknownRule) {
 		t.Errorf("unknown rule: %v", err)
 	}
 	for _, bad := range []int{-1, 2} {
-		if err := m.claim(1, slotRef{"r1", bad}); !errors.Is(err, errBadSlotIndex) {
+		if err := claim(1, slotRef{"r1", bad}); !errors.Is(err, errBadSlotIndex) {
 			t.Errorf("slot %d: %v", bad, err)
 		}
 	}
-	if err := m.claim(1, slotRef{"r1", 0}); err != nil {
+	if err := claim(1, slotRef{"r1", 0}); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.claim(1, slotRef{"r1", 1}); !errors.Is(err, errWindowAlreadyClaim) {
+	if err := claim(1, slotRef{"r1", 1}); !errors.Is(err, errWindowAlreadyClaim) {
 		t.Errorf("second slot for one window: %v", err)
 	}
-	if err := m.claim(2, slotRef{"r1", 0}); !errors.Is(err, errSlotAlreadyClaimed) {
+	if err := claim(2, slotRef{"r1", 0}); !errors.Is(err, errSlotAlreadyClaimed) {
 		t.Errorf("one slot for two windows: %v", err)
 	}
 	if got := m.claimedSlotsOf("r1"); len(got) != 1 || !got[0] {
@@ -380,16 +386,9 @@ func TestClaimRules(t *testing.T) {
 
 func TestAfterSlotRemovedRenumbersClaims(t *testing.T) {
 	rules := testNotepadRules + "[rule r2]\nexe = calc.exe\nclass = C\ntitle = *\n"
-	slots := func(n int) []windowSlot {
-		out := make([]windowSlot, n)
-		for i := range out {
-			out[i] = slotAtRect(t, "L", snapAt(int32(i*100), 0, int32(i*100+50), 50))
-		}
-		return out
-	}
-	m := newTestManager(t, rules, map[string][]windowSlot{"r1": slots(3), "r2": slots(2)}, newFakeSource())
+	m := newTestManager(t, rules, map[string][]windowSlot{"r1": slotRow(t, 3), "r2": slotRow(t, 2)}, newFakeSource())
 	for h, ref := range map[windows.Handle]slotRef{1: {"r1", 0}, 2: {"r1", 1}, 3: {"r1", 2}, 4: {"r2", 1}} {
-		if err := m.claim(h, ref); err != nil {
+		if err := m.claim(h, ref, claimOwner{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -478,7 +477,7 @@ func TestReloadRulesIfChanged(t *testing.T) {
 	if err := m.start(); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.claim(5, slotRef{"r1", 0}); err != nil {
+	if err := m.claim(5, slotRef{"r1", 0}, claimOwner{}); err != nil {
 		t.Fatal(err)
 	}
 	if reloaded, err := m.reloadRulesIfChanged(); err != nil || reloaded {
