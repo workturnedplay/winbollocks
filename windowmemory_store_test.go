@@ -43,8 +43,9 @@ func TestTitlePatternControlCharEscapes(t *testing.T) {
 		{`^\u0041$`, "a", true},
 		{`^a\u002ab$`, "a*b", true}, // \u002a is '*': a literal, never a wildcard
 		{`^a\u002ab$`, "aXb", false},
-		{`\u0024`, "cost$", true}, // '$' from an escape is literal, never an anchor
-		{`\u0024`, "cost", false},
+		{`\u0024`, "$", true}, // '$' from an escape is literal, never an anchor
+		{`\u0024`, "cost$", false},
+		{`\u0024`, "", false},
 	}
 	for _, tt := range tests {
 		p, err := parseTitlePattern(tt.pattern)
@@ -202,7 +203,7 @@ func TestAppendAndRemoveRuleSection(t *testing.T) {
 	}
 	sr1 := &storedRule{ID: "r1", Auto: true, windowRule: *rule1}
 
-	data, err := appendRuleSection([]byte(rulesFileHeader), sr1, "* - Notepad$")
+	data, err := appendRuleSection([]byte(rulesFileHeader), sr1, "* - Notepad")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +214,7 @@ func TestAppendAndRemoveRuleSection(t *testing.T) {
 	if len(rr.Rules) != 1 || len(rr.Problems) != 0 || !rr.Rules[0].Auto || !rr.Rules[0].matches("notepad.exe", "Notepad", "untitled - notepad") {
 		t.Fatalf("after append: %+v problems %v", rr.Rules, rr.Problems)
 	}
-	if !strings.Contains(string(data), "use instead:  title = * - Notepad$") {
+	if !strings.Contains(string(data), "use instead:  title = * - Notepad") {
 		t.Error("the suggestion comment line is missing")
 	}
 
@@ -282,9 +283,9 @@ func TestSuggestTitlePattern(t *testing.T) {
 		want  string
 		ok    bool
 	}{
-		{"Untitled - Notepad", "* - Notepad$", true},
-		{"a - b - Google Chrome", "* - Google Chrome$", true},
-		{"x - a*b", `* - a\*b$`, true},
+		{"Untitled - Notepad", "* - Notepad", true},
+		{"a - b - Google Chrome", "* - Google Chrome", true},
+		{"x - a*b", `* - a\*b`, true},
 		{"Settings", "", false},
 		{"a - ", "", false},
 		{"foo -   ", "", false},

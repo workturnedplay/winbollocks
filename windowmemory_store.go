@@ -114,16 +114,17 @@ const rulesFileHeader = `# winbollocks: window rules for remembering window posi
 # [rule r1]              the id (r1) only links the section to the remembered positions: don't change it
 # exe = notepad.exe      program file name of the window's process (not case sensitive)
 # class = Notepad        the window's class name (not case sensitive)
-# title = * - Notepad$   pattern the window title must match (not case sensitive), written with:
-#                          ^    at the very start: the title must begin with what follows
-#                          $    at the very end: the title must end with what precedes it
+# title = * - Notepad    pattern the whole window title must match (not case sensitive), written with:
 #                          *    any characters, including none
 #                          ?    exactly one character
 #                          \    makes the next one of \ * ? ^ $ literal; \n \r \t and \uXXXX (4 hex digits)
 #                               stand for a newline, a carriage return, a tab and that character
-#                          Without ^ the title may start with anything, without $ it may end with anything.
+#                          Everything else stands for itself, and the pattern must match the title from its
+#                          first to its last character: "Notepad" only matches a window titled exactly
+#                          Notepad, "*Notepad*" matches any title containing it.
+#                          A ^ at the very start and a $ at the very end are allowed and change nothing.
 #                          Spaces around the whole value are ignored; to match a leading or trailing space,
-#                          anchor the pattern with ^ and $.
+#                          write the pattern between a ^ and a $.
 # auto = true            winbollocks created this rule, and removes it again when its last remembered window is
 #                        un-registered. Delete this line to keep the rule even then.
 #
@@ -356,7 +357,7 @@ func appendRuleSection(data []byte, sr *storedRule, titleSuggestion string) ([]b
 }
 
 // suggestTitlePattern proposes a generalization for titles of the common "<document> - <app name>" form:
-// "Untitled - Notepad" -> "* - Notepad$". ok is false for titles without such a suffix.
+// "Untitled - Notepad" -> "* - Notepad". ok is false for titles without such a suffix.
 func suggestTitlePattern(title string) (pattern string, ok bool) {
 	idx := strings.LastIndex(title, " - ")
 	if idx < 0 {
@@ -366,7 +367,7 @@ func suggestTitlePattern(title string) (pattern string, ok bool) {
 	if strings.TrimSpace(suffix[len(" - "):]) == "" {
 		return "", false
 	}
-	p := "*" + escapeTitleLiteral(suffix) + "$"
+	p := "*" + escapeTitleLiteral(suffix)
 	if _, err := parseTitlePattern(p); err != nil {
 		return "", false
 	}

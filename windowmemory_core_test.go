@@ -33,11 +33,15 @@ func TestTitlePatternMatching(t *testing.T) {
 		{"* - Notepad$", " - Notepad", true},
 		{"* - Notepad$", "foo.txt - Notepad extra", false},
 		{"* - Notepad$", "Notepad", false},
-		{"^calc", "Calculator", true},
+		{"^calc", "Calculator", false}, // the whole title must match, the ^ only restates it
 		{"^calc", "My Calculator", false},
-		{"calc", "My Calculator", true}, // unanchored: contains
-		{"ator$", "Calculator", true},
-		{"ator$", "Calculator!", false},
+		{"^calc", "calc", true},
+		{"calc", "My Calculator", false}, // not "contains": *calc* is that
+		{"*calc*", "My Calculator", true},
+		{"calc*", "Calculator", true},
+		{"*ator$", "Calculator", true},
+		{"ator$", "Calculator", false},
+		{"*ator$", "Calculator!", false},
 		{"^abc$", "ABC", true}, // case-insensitive
 		{"^abc$", "abcd", false},
 		{"^a?c$", "abc", true},
@@ -49,8 +53,10 @@ func TestTitlePatternMatching(t *testing.T) {
 		{"^a*b*c$", "aXXcYYb", false},
 		{"^$", "", true},
 		{"^$", "x", false},
-		{"$", "anything", true},
-		{"^", "anything", true},
+		{"$", "anything", false}, // an anchor alone is an empty pattern, which only matches an empty title
+		{"$", "", true},
+		{"^", "anything", false},
+		{"^", "", true},
 		{"*", "", true},
 		{"?", "", false},
 		{"^é?$", "éé", true}, // by character, not by UTF-16 unit
@@ -61,8 +67,10 @@ func TestTitlePatternMatching(t *testing.T) {
 		{`^a\?b$`, "a?b", true},
 		{`^a\?b$`, "aXb", false},
 		{`^C:\\Users$`, `C:\Users`, true},
-		{`\^x`, "a^x", true},
-		{`x\$`, "x$y", true},
+		{`\^x`, "a^x", false},
+		{`\^x`, "^x", true},
+		{`x\$`, "x$y", false},
+		{`x\$`, "x$", true},
 		{`^dir\\$`, `dir\`, true}, // the '$' after an even number of backslashes is an anchor
 	}
 	for _, tt := range tests {
@@ -130,7 +138,7 @@ func TestExactTitlePattern(t *testing.T) {
 		if !p.matches(title) {
 			t.Errorf("exact pattern %q must match its own title %q", p, title)
 		}
-		if p.matches(title + "x") || p.matches("x"+title) {
+		if p.matches(title+"x") || p.matches("x"+title) {
 			t.Errorf("exact pattern %q must not match a title with extra chars around %q", p, title)
 		}
 	}
@@ -452,7 +460,7 @@ func TestAssignSlotsByProximity(t *testing.T) {
 		{Slot: 1, Rect: testRect(1000, 0, 1400, 300)},
 	}
 	cands := []slotCandidate{
-		{ID: 1, Order: 1, Rect: testRect(2, 1, 401, 300)},     // near slot 0, but the OLDER window... 
+		{ID: 1, Order: 1, Rect: testRect(2, 1, 401, 300)},    // near slot 0, but the OLDER window...
 		{ID: 2, Order: 0, Rect: testRect(998, 0, 1400, 301)}, // near slot 1, and older
 	}
 	got := assignSlots(free, cands)

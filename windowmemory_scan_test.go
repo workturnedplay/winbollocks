@@ -78,7 +78,7 @@ func TestScanClaimsWindowsAsTheyAppear(t *testing.T) {
 }
 
 func TestScanReleasesStaleClaims(t *testing.T) {
-	const rules = "[rule r1]\nexe = notepad.exe\nclass = Notepad\ntitle = - Notepad$\n"
+	const rules = "[rule r1]\nexe = notepad.exe\nclass = Notepad\ntitle = * - Notepad\n"
 	tests := []struct {
 		name      string
 		change    func(w *fakeWindow)

@@ -1,0 +1,235 @@
+# Window position memory: status and plan
+
+This file is the hand-over between chats. The project files are the truth about the code; this file holds what the
+code can't say: decisions, the remaining design, open questions. Update it after every step.
+
+## What the feature is
+
+The user registers a window (winkey+LMB move gesture, then RMB while moving). winbollocks then remembers that
+window's position, size and maximized/minimized state per monitor layout, and puts it back whenever a matching
+window appears, and at startup. The stored position always wins, also over where the window is when winbollocks
+starts or when a window re-matches after its title changed back.
+
+## Code map
+
+- `windowmemory_core.go`: pure logic (title patterns, rects, `fitRectToMonitors`, slots, `assignSlots`,
+  `decideSample`, `computeLayoutKey`).
+- `windowmemory_store.go`: pure persistence (rules INI parse/append/cut as text, state JSON, `windowMemoryStore`,
+  `toggleWindow`).
+- `windowmemory_win32.go`: thin reads of the OS (identity, snapshot, monitors, layout). `windowmemory_source.go`:
+  the `windowSource` interface + the real one, so the manager is testable with `fakeSource`.
+- `windowmemory_files.go`: files, crash-safe writes, debounced state writer.
+- `windowmemory_manager.go`: manager (claims, reload, startup assignment, live instance `windowMemory`).
+- `windowmemory_scan.go`: scan engine (step 5).
+- Tests: `fakeSource` and `newTestManager` in `windowmemory_manager_test.go`; `newScanTestManager`, `slotRow`,
+  `mustPass` in `windowmemory_scan_test.go`; helpers `mustSucceed`, `mustWriteFile`, `mustWriteState`,
+  `appendToTestFile` in `windowmemory_files_test.go`. The manager's clock is `m.now` (inject it in tests).
+
+## Conventions the code follows
+
+- Everything of the manager runs on the MAIN thread; the hook thread only posts messages. WinEvent callbacks
+  are out-of-context, so `winEventProc` also runs on the main thread and may call into the manager.
+- Reads never message the target window (`GetWindowRect`, `GetWindowPlacement`, `IsWindowVisible`,
+  `GetClassName`, `InternalGetWindowText`, `OpenProcess`+`QueryFullProcessImageName`, `GetWindowThreadProcessId`).
+- Writes are guarded by `PingWindow` and are async (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`): posted requests
+  run FIFO in the target's queue, so the order restore, move, state holds.
+- Timer ids 1-6 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint).
+  `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235; new ones start at +240.
+- Problems that would repeat every scan go through `noteProblem` (reported once until they clear); one-off ones
+  through `reportProblems`.
+- Never persist HWND or PID. Stored rects are `GetWindowRect` rects (invisible borders included).
+
+## Decisions already taken
+
+- Two files: the rules INI is human-edited and only appended to or cut as text; positions live in a separate JSON
+  keyed by rule id, so editing a pattern never loses positions. Orphan slots (a rule whose section is rejected
+  while the user is mid-edit) are kept and written back; slots of a rule truly deleted from the file are dropped
+  with a report.
+- Title patterns always match the WHOLE title (`*` any run, `?` one char, `\` escapes; `^` at the start and `$` at
+  the end are accepted and mean nothing). Plain `Notepad` = exactly that title, `*Notepad*` = contains.
+- Layout key = sorted monitor rects + DPI, without work areas (the taskbar moving is not a new layout). A slot
+  keeps its 4 most recent layouts.
+- Removing a slot renumbers the later ones, so claims are renumbered too (`afterSlotRemoved`).
+- The register chord toggles `session.targetWnd`, not the window under the cursor (after a fast drag the cursor can
+  be over another window).
+- Always restore on claim, also when a window re-matches after its title flipped away and back (decided; a toggle
+  for that is a backlog item).
+- Sampling and restore skip a window with an active gesture (gesture start un-maximizes a maximized window).
+- After a gesture ends, set `Prev=Cur` for that window, or `decideSample` sees "maximized to normal elsewhere" and
+  snaps it back right after the user dragged it.
+- Detect-to-restore delay 500ms (lets the app finish positioning itself), one verification pass about 500ms after
+  the write. Restoring maximized defaults ON, minimized defaults OFF (re-minimizing at startup would hide windows).
+- Duplicate tracking exists because identical windows (two Notepads) are common. Its default is NOT decided.
+- User-facing notices are aggregated per batch: `showTrayInfo` drops anything within 3s of the previous one and
+  truncates to about 255 characters.
+
+## Done
+
+1. wincoe additions (`EVENT_SYSTEM_MOVESIZEEND`, `EnumerateMonitors`, `GetDpiForMonitor`, `OpenFolderInExplorer`).
+2. Win32 adapters.
+3. Files layer.
+4. Manager skeleton, claims, startup assignment.
+5. Scan engine. Deviations from the original plan: rules are reloaded BEFORE checking whether any exist; the
+   `MOVESIZEEND` case in `winEventProc` waits for step 7; the claim state is `claimState{ref, owner{pid, exe}}`
+   and must grow in step 6/7. The scan is a 1s self-rescheduling timer with a 50ms budget (resumes at
+   `scanOffset`), `EVENT_OBJECT_SHOW` hints are coalesced for 100ms (`hints`, capped at 64), claims are released
+   when the window dies, its pid changes or it stops matching. Nothing is moved.
+
+Title patterns were changed to whole-title matching after step 5 (see Decisions).
+
+## Next: step 6, the restore executor
+
+Build, then test with `fakeSource` extended with the write calls:
+
+- Pending restores: map hwnd to `{ref, due, phase, attempts}`. A claim (scan, hint pass or startup assignment)
+  schedules one at now+500ms; releasing a claim cancels it. Needs a restore timer (id 7) and the `claimState` growth.
+- At the due time re-validate: alive, still claimed, identity still matches, no gesture active on it (else
+  reschedule), not fullscreen (leave it alone). Then `restoreTargetFor(slot, layout, mons)`. If the rect is within
+  2px and the state matches, do nothing.
+- Action order: if the current state isn't normal, `ShowWindowAsync(SW_RESTORE)`; then `SetWindowPos` with
+  `NOZORDER|NOACTIVATE|ASYNCWINDOWPOS`; then re-apply the stored state (maximize if that sub-setting is on;
+  minimize with `SW_SHOWMINNOACTIVE` if that one is on; else leave normal). A minimized window whose stored state is
+  minimized (and tracked) is left alone. A minimized or maximized window's snapshot rect is in workspace
+  coordinates and must never be applied.
+- Ping before each write, a few pings per scan at most; a window that fails a ping gets a backoff of about 5s.
+  A ping blocks up to 150ms on the main thread. Open question: ping from a worker goroutine instead
+  (`SendMessageTimeout` has no thread affinity).
+- Verification about 500ms after the write: re-read; if it isn't at the target and no MOVESIZEEND or gesture
+  happened for it since, re-apply once, then stop.
+- Suppress sampling for a window while a restore or verification is pending; set its last rect to the target.
+- Needs a way to read the sub-settings (restore maximized / minimized): add `atomic.Bool`s via
+  `atomicBoolSetting` (menu items come in step 10).
+
+## Step 7: sampling and recording
+
+Each scan, for each claimed window: read the snapshot, build `sampleInput` (`Prev` = last state, or `Cur` on the
+first sample after claiming and after a gesture ends; `GestureActive` from `activeSession`; `RectStable` = same rect
+as the last sample or an explicit "finished moving" trigger), apply `decideSample`. `RecordRect` calls
+`slot.set(layout, {rect, state})` for normal windows only; `RecordState` keeps the stored rect. One
+`persistState()` per scan. Triggers: `EVENT_SYSTEM_MOVESIZEEND` (add the case in `winEventProc`), and the end of
+our own gesture: change `softReset`'s `activeSession.Store(nil)` to `Swap`, post a "gesture ended" message with the
+target, and sample about 250ms later (ESC-cancel uses async calls, an immediate sample would read a half-restored
+window). Open design point: if the current layout has no stored entry, `slot.lookup` falls back to another
+layout's entry; recording the fitted rect would make it the most recent entry and the fallback for every unknown
+layout (an RDP session could shadow the docked placement). Proposed rule: for an inexact layout compare against
+the applied target and record only on a real user move.
+
+## Step 8: register/unregister chord and notices
+
+- Hook thread: in `mouseProc`'s RMB-down branch, before `tryBeginResizeGestureAt`, if `activeSession` is non-nil
+  with mode `ModeMove`, post a new message with the target HWND, swallow the RMB down (and up) as today, keep
+  `markGestureUsedOnce`. Same modifier gating as resize (Alt/Ctrl disqualify).
+- Main thread handler: manager ready, HWND alive and not ours; `reloadRulesIfChanged`; claim the window if the scan
+  hasn't yet; read identity, snapshot, layout; `toggleWindow` on a CLONE of the store; edit the rules file, then adopt
+  the clone (so store and file never diverge; on `errDuplicateRuleID` reload and retry with a fresh id); update
+  claims (claim the new slot, or `afterSlotRemoved`); update `rulesStamp` from the edit's returned stamp;
+  `persistState`; show the notice.
+- The notice is plain words: what a slot is ("slot 2 of 3"), how windows are identified (exe, class, title
+  pattern), the pattern in use, the rule id, where to edit. Texts needed for: created rule, added slot, removed slot,
+  rule removed, process name unreadable, duplicate tracking off, rule/slot limit reached, monitors unreadable,
+  rules file edit failed, feature off or not ready.
+- Colors: green registered, amber (COLORREF 0x0000BFFF) not registered and other failures, red stays for refused
+  gestures. Generalize the overlay's `overlayIsRefusal bool` to a kind enum (touch points: `overlayWndProc`,
+  `showOverlayCentered`, `showRefusalOverlay`, the refusal timer case in `wndProc`). Size from the text with
+  `DrawText` `DT_CALCRECT|DT_WORDBREAK` (needs wincoe `GetDC`/`ReleaseDC`), width capped at min(640, work width -
+  40), clamped into the work area; extract the centering/clamping out of `showRefusalOverlay`. No timer: it stays
+  until the gesture ends (`softReset` hides the overlay); a second RMB toggles again and replaces the text.
+- Open: does the notice follow the window (default: static at the toggle position)? Default of "track duplicate
+  windows"?
+
+## Step 9: layout changes
+
+Triggers: `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` (work area), `WM_POWERBROADCAST` resume, the existing
+`WM_WTSSESSION_CHANGE` handler plus remote connect/disconnect (verify that the hidden top-level message window gets
+the broadcasts); `WM_DPICHANGED` is unreliable for a hidden window, so also compare the layout key each scan
+(measure the cost first). Each trigger sets `quietUntil = now + 1.5s` (sliding); during it no sampling, recording or
+restoring (the OS shoves windows around on monitor removal and that must not be recorded under the old key). When it
+settles: recompute the key, restore every claimed window to the new layout's placement (the "already there" test
+makes a no-op cheap), then resume sampling. The scan must also honour the quiet period.
+
+## Step 10: notifications, menu, settings
+
+- Failure aggregator: kinds access denied (UIPI), unresponsive, move failed, layout clamped, process name
+  unreadable, bad rules/state file. Report once per (kind, window) until a success clears it; prune dead windows;
+  one batched message under about 250 chars, full list in the log. Make `showTrayInfo` return whether it was shown,
+  so a dropped message can be retried next scan. Wire the state writer's `onError` (currently nil in
+  `startWindowMemory`, so failures only log) and `reportProblems` into it.
+- Menu ids end at 32, so new ones start at 33: master toggle, restore maximized, restore minimized, track
+  duplicates, a greyed status line (rules, slots, tracked now, last problem), Open config folder, Open log folder
+  (`OpenFolderInExplorer` in a goroutine; config folder = directory of the rules file, absolute). Persist the new
+  bools via `atomicBoolSetting`.
+- Open: the master toggle needs live start/stop (`windowMemoryEnabled` is only read at startup): make
+  `startWindowMemory`/`stopWindowMemory` re-entrant, or label it "applies after restart".
+
+## Step 11: owned windows (dialogs)
+
+Extend `windowPlacement` with an optional owner offset (dx, dy relative to the owner's rect) and a "same monitor as
+owner" flag, plus optional JSON fields. Detect ownership at registration (`GetRelatedWindow(GW_OWNER)` /
+`GetRootOwner`). Restore owners before owned windows; place the dialog at the owner's current rect plus the offset,
+clamp to the owner's monitor if the flag is set; without an owner now, fall back to the absolute rect. Open: keep
+`stateFileVersion` at 1 with optional fields (a downgrade then rewrite silently drops them) or bump it (any other
+version makes `loadState` quarantine the file)? Leaning to no bump.
+
+## Step 12: config and log location (separate later phase)
+
+Config dir resolution: `-cfgdir` flag (hand-rolled like `-nolog`), then env `winbollocks_cfg_dir`, then the exe's
+directory ("cwd" keyword allowed). Log location: `winbollocks_log_file` may be a full path (relax the
+`filepath.Base` sanitizing in `initLogFile` for this trusted value only), else config key `logDir`, default the
+config dir. Pitfalls: `saveSettings` rewrites the whole file from `persistedSettings` (bools only), so a string
+`logDir` would be dropped unless saving is extended; `readPersistedDisableFileLoggingEarly` must be generalized to
+read the bootstrap keys before `logWorker` starts; `readcfg.bat` aborts when a whitelisted variable is already set
+in the environment, which conflicts with env input; moving the default from the working directory to the exe's
+directory makes existing files look lost (migration or warning); decide whether the settings INI moves too (then
+the config dir must be resolved before the early bootstrap read).
+
+## Backlog and pins
+
+- Settings window instead of the ever longer tray menu (it won't fit small screens).
+- Toggle: don't restore a window that re-matches after having been released in this run.
+- Scan cost: the log showed "slow scan: 6.8ms for 23 window(s)". The walk touches every top-level window including
+  the hidden ones (hundreds of syscalls). Measure which part dominates; consider raising the 5ms slow-log threshold.
+- `getProcessNameFast` uses a fixed MAX_PATH buffer and returns `<not found>` for long exe paths: replace it with
+  `wincoe.ExePathFromPID`.
+- README: describe the gestures, the INI format and pattern syntax, limitations, new settings rows (it still says
+  the project is no longer actively developed).
+- `todo.txt` has an unverified DPI-crossing note for resize; the verification pass touches the same area.
+- Alternative for restoring min/max windows: `SetWindowPlacement` sets rect and state atomically but is
+  synchronous (needs a ping, no wincoe wrapper). Not chosen; revisit if `ShowWindowAsync` + `SetWindowPos` is flaky.
+
+## Risks
+
+- An app that moves itself after the verification pass looks like a user move and overwrites the memory.
+- Mixed-DPI monitors: `SetWindowPos` sizing can make per-monitor-aware apps resize themselves and fight the
+  verification pass.
+- UIPI: elevated windows can't be moved unless winbollocks is elevated; reads still work except the exe name of
+  protected processes.
+- UWP/ApplicationFrameHost windows share one exe and class, so rules differ only by title.
+- `SW_RESTORE` of an inactive maximized/minimized window may steal focus (unverified).
+- A window moved only while winbollocks wasn't running is overwritten at the next start (by design).
+- HWND reuse: the pid check mitigates it but can't eliminate it.
+- Pings and other sent messages can dispatch main-thread messages: scans keep their `scanning` guard.
+- Cloaked windows (other virtual desktops) must stay included in the scan, unlike `isWindowReallyOnScreen`.
+
+## Manual tests for the whole feature
+
+1. Register Notepad, restart winbollocks, positions come back. 2. Move the window while winbollocks is down, then
+start it: the stored position wins. 3. Close and reopen: restore after about 500ms, no flicker loop. 4. Two
+identical windows, duplicate tracking on and off. 5. Maximized registered window across a restart, with the
+sub-settings. 6. Winkey+LMB drag a maximized registered window: no snap back on release. 7. ESC during a drag of a
+registered window. 8. Fullscreen app: left alone. 9. Elevated window while not elevated: one aggregated
+notification. 10. A really hung window (regedit's Find during a search): no main-thread stall. 11. Unplug/replug a
+monitor, change DPI, sleep resume, RDP, lock/unlock. 12. Edit the rules file while running: break a pattern, fix
+it, slots survive. 13. Leftover `.powergotlost` after a simulated crash mid-write: state recovers. 14. UWP windows
+and windows on other virtual desktops. 15. A VirtualBox VM window. 16. Browser windows whose title changes all the
+time: claim and release. 17. Systray menu open while scans run. 18. Long or control-character titles. 19. Start menu
+open while registering.
+
+## wincoe additions still needed
+
+- `DT_CALCRECT` (0x0400), `GetDC`/`ReleaseDC` wrappers (step 8).
+- `GA_PARENT` (1), if hints ever need it (`GA_ROOT` exists).
+- Message constants: `WM_DISPLAYCHANGE` (0x007E), `WM_DPICHANGED` (0x02E0), `WM_POWERBROADCAST` (0x0218) with the
+  `PBT_*` resume codes, `WM_SETTINGCHANGE` (0x001A) with `SPI_SETWORKAREA`, the extra `WTS_*` session codes (step 9).
+- `SW_SHOWNOACTIVATE` (4). (`SW_SHOWNORMAL` lives in `shellopen.go`.)
+- Optional: `EVENT_SYSTEM_MOVESIZESTART` (0x000A, needs gofmt realignment of that const block),
+  `EVENT_OBJECT_NAMECHANGE` (0x800C), `SetWindowPlacement`.

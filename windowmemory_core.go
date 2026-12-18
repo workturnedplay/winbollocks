@@ -197,24 +197,25 @@ type patternToken struct {
 	r    rune // only meaningful for patternLiteral
 }
 
-// titlePattern is a compiled "simple regex" for window titles, the only syntax being:
+// titlePattern is a compiled "simple glob" for window titles. It always has to match the WHOLE title, the only
+// syntax being:
 //
-//	^   at the very start: the title must begin with what follows (otherwise the match may start anywhere)
-//	$   at the very end: the title must end with what precedes it (otherwise the match may end anywhere)
-//	*   any run of characters, including none
-//	?   exactly one character
-//	\   escapes one of  \ * ? ^ $  to mean that character literally; \n \r \t and \uXXXX (exactly 4 hex
-//	    digits) stand for a newline, a carriage return, a tab and that character, so a pattern never needs a raw
-//	    control character (which a line-based rules file couldn't hold)
+//   - any run of characters, including none
+//     ?   exactly one character
+//     \   escapes one of  \ * ? ^ $  to mean that character literally; \n \r \t and \uXXXX (exactly 4 hex
+//     digits) stand for a newline, a carriage return, a tab and that character, so a pattern never needs a raw
+//     control character (which a line-based rules file couldn't hold)
+//     ^   at the very start and $ at the very end are accepted and change nothing, they only restate that the whole
+//     title must match (anywhere else a '^' or '$' has to be escaped)
 //
 // Everything else is literal and compared case-insensitively, by character (not by UTF-16 unit). So
-// "* - Notepad$" matches any title ending in " - Notepad", "^Calc" any title beginning with "calc",
-// and a pattern without anchors matches if the title merely contains it. Immutable once compiled.
+// "* - Notepad" matches any title ending in " - Notepad", "Calc*" any title beginning with "calc", "*calc*" any
+// title containing it, and plain "Notepad" only a title that is exactly "notepad". (An unanchored end used to be
+// open, ie. "calc" meant "contains calc"; that was changed so that a plain title means exactly that title.)
+// Immutable once compiled.
 type titlePattern struct {
-	source        string
-	tokens        []patternToken // includes the implicit leading/trailing '*' of an unanchored end; runs collapsed
-	anchoredStart bool
-	anchoredEnd   bool
+	source string
+	tokens []patternToken // runs of '*' collapsed
 }
 
 // String returns the pattern exactly as the user wrote it.
@@ -286,20 +287,16 @@ func parseTitlePattern(src string) (titlePattern, error) {
 	}
 
 	p := titlePattern{source: src}
+	// The anchors are only stripped: the whole title has to match anyway, see titlePattern's doc comment.
 	start, end := 0, len(runes)
 	if runes[0] == '^' {
-		p.anchoredStart = true
 		start = 1
 	}
 	if end > start && runes[end-1] == '$' && !isEscapedAt(runes, end-1) {
-		p.anchoredEnd = true
 		end--
 	}
 
-	tokens := make([]patternToken, 0, end-start+2)
-	if !p.anchoredStart {
-		tokens = appendRun(tokens)
-	}
+	tokens := make([]patternToken, 0, end-start)
 	for i := start; i < end; i++ {
 		switch r := runes[i]; r {
 		case '\\':
@@ -335,9 +332,6 @@ func parseTitlePattern(src string) (titlePattern, error) {
 		default:
 			tokens = append(tokens, patternToken{kind: patternLiteral, r: r})
 		}
-	}
-	if !p.anchoredEnd {
-		tokens = appendRun(tokens)
 	}
 	p.tokens = tokens
 	return p, nil
