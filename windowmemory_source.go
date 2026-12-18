@@ -19,6 +19,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"golang.org/x/sys/windows"
 
@@ -31,9 +32,11 @@ var (
 	errProcessTimesUnreadable = errors.New("the start time of the window's process can't be read")
 )
 
-// windowSource is how the window memory manager sees the system: everything it reads, nothing it changes, so
-// the manager's logic can be unit tested with fake windows. The real one is win32WindowSource. None of the real
-// reads message the target window (see windowmemory_win32.go's header), so a hung window can't stall the caller.
+// windowSource is how the window memory manager sees the system: everything it reads, plus the few writes the
+// restore executor makes (ping, setRect, showAsync), so the manager's logic can be unit tested with fake windows.
+// The real one is win32WindowSource. None of the real reads message the target window (see windowmemory_win32.go's
+// header), so a hung window can't stall the caller; the writes do reach the target's thread, which is why the
+// restore pings the window right before writing to it.
 type windowSource interface {
 	// topLevelWindows returns the VISIBLE top-level windows, top of the z-order first. If exactly limit windows
 	// are returned the list may have been cut off. On a walk error the windows found so far are returned together
@@ -63,7 +66,38 @@ type windowSource interface {
 	startOrder(hwnd windows.Handle) (uint64, error)
 
 	layout() (layoutKey, []monitorGeometry, error)
+
+	// ping returns an error if the window's thread doesn't answer a harmless message in time (hung). It blocks up to
+	// HungWindowTimeout, so callers budget their pings. Every write below is only issued after a successful ping.
+	ping(hwnd windows.Handle) error
+
+	// setRect asks for the window to be put at r (a GetWindowRect-style rect, invisible borders included), with
+	// no z-order change and no activation. ASYNC: it is posted to the window's thread, so a nil error only means
+	// "posted", and posted requests run in order.
+	setRect(hwnd windows.Handle, r wincoe.RECT) error
+
+	// showAsync posts a ShowWindow command (wincoe.SW_RESTORE, SW_MAXIMIZE, SW_SHOWMINNOACTIVE) to the window's
+	// thread, ordered after the setRect requests posted before it.
+	showAsync(hwnd windows.Handle, cmd int32) error
+
+	// monitorRect returns the full rect of the monitor the window is on (the nearest one if it is on none).
+	monitorRect(hwnd windows.Handle) (wincoe.RECT, error)
+
+	// hasActiveGesture reports whether one of our own move/resize gestures is active on the window.
+	hasActiveGesture(hwnd windows.Handle) bool
+
+	// gestureStarts returns how many gestures were ever started, so that a gesture that started and ended between
+	// two readings is noticed too.
+	gestureStarts() uint64
 }
+
+// restoreSwpFlags are the SetWindowPos flags of a restore write: position and size only, async so that a busy
+// target can't block the main thread.
+const restoreSwpFlags = wincoe.SWP_NOZORDER | wincoe.SWP_NOACTIVATE | wincoe.SWP_ASYNCWINDOWPOS
+
+// gestureStartCount is bumped (by the hook thread) every time a move/resize gesture starts, see
+// windowSource.gestureStarts.
+var gestureStartCount atomic.Uint64
 
 // forEachTopLevelWindow calls fn for every top-level window (hidden ones included), top of the z-order first,
 // until fn returns true. The walk is bounded by maxZOrderWalkSteps.
@@ -108,7 +142,7 @@ func processCreationOrder(pid uint32) (uint64, error) {
 	return filetimeToUint64(creation), nil
 }
 
-// win32WindowSource is the windowSource that reads the real system.
+// win32WindowSource is the windowSource that reads (and, for the restore executor, writes) the real system.
 type win32WindowSource struct{}
 
 func (win32WindowSource) topLevelWindows(limit int) ([]windows.Handle, error) {
@@ -186,3 +220,46 @@ func (win32WindowSource) startOrder(hwnd windows.Handle) (uint64, error) {
 func (win32WindowSource) layout() (layoutKey, []monitorGeometry, error) {
 	return currentLayout()
 }
+
+func (win32WindowSource) ping(hwnd windows.Handle) error {
+	if err := wincoe.PingWindow(hwnd, HungWindowTimeout); err != nil {
+		return fmt.Errorf("ping: %w", err)
+	}
+	return nil
+}
+
+func (win32WindowSource) setRect(hwnd windows.Handle, r wincoe.RECT) error {
+	if err := validateRect(r); err != nil {
+		return fmt.Errorf("setRect: HWND=0x%X: %w", hwnd, err)
+	}
+	if res := wincoe.SetWindowPos(hwnd, 0, r.Left, r.Top, toInt32Clamped(rectW(r)), toInt32Clamped(rectH(r)), restoreSwpFlags); res.Failed() {
+		return fmt.Errorf("setRect: SetWindowPos(HWND=0x%X) failed: %w", hwnd, res.Err)
+	}
+	return nil
+}
+
+func (win32WindowSource) showAsync(hwnd windows.Handle, cmd int32) error {
+	if res := wincoe.ShowWindowAsync(hwnd, cmd); res.Failed() {
+		return fmt.Errorf("showAsync: ShowWindowAsync(HWND=0x%X, %d) failed: %w", hwnd, cmd, res.Err)
+	}
+	return nil
+}
+
+func (win32WindowSource) monitorRect(hwnd windows.Handle) (wincoe.RECT, error) {
+	hMon := wincoe.MonitorFromWindow(hwnd, wincoe.MONITOR_DEFAULTTONEAREST)
+	if hMon == 0 {
+		return wincoe.RECT{}, fmt.Errorf("monitorRect: HWND=0x%X has no monitor: %w", hwnd, errNoMonitors)
+	}
+	var mi wincoe.MONITORINFO // GetMonitorInfo sets CbSize itself
+	if res := wincoe.GetMonitorInfo(hMon, &mi); res.Failed() {
+		return wincoe.RECT{}, fmt.Errorf("monitorRect: GetMonitorInfo(0x%X) for HWND=0x%X failed: %w", hMon, hwnd, res.Err)
+	}
+	return mi.RcMonitor, nil
+}
+
+func (win32WindowSource) hasActiveGesture(hwnd windows.Handle) bool {
+	s := activeSession.Load()
+	return s != nil && s.targetWnd == hwnd
+}
+
+func (win32WindowSource) gestureStarts() uint64 { return gestureStartCount.Load() }

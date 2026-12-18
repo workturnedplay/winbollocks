@@ -475,6 +475,21 @@ func pointRectDistSq(x, y int64, r wincoe.RECT) int64 {
 	return dx*dx + dy*dy
 }
 
+// nearestRectToCenterOf returns the one of candidates (which must not be empty) that r's center is on, or nearest
+// to; the first one wins a tie.
+func nearestRectToCenterOf(r wincoe.RECT, candidates []wincoe.RECT) wincoe.RECT {
+	cx := (int64(r.Left) + int64(r.Right)) / 2
+	cy := (int64(r.Top) + int64(r.Bottom)) / 2
+	best := candidates[0]
+	bestDist := pointRectDistSq(cx, cy, best)
+	for _, c := range candidates[1:] {
+		if d := pointRectDistSq(cx, cy, c); d < bestDist {
+			best, bestDist = c, d
+		}
+	}
+	return best
+}
+
 // fitRectToMonitors makes sure a remembered rect can actually be restored: a rect whose title strip is
 // reachable on some monitor is returned unchanged (windows may legitimately hang partly off-screen, eg. their
 // invisible borders, or be bigger than the screen). Otherwise it is moved (and, if bigger than the work area
@@ -498,15 +513,7 @@ func fitRectToMonitors(r wincoe.RECT, mons []monitorGeometry) (fitted wincoe.REC
 		}
 	}
 
-	cx := (int64(r.Left) + int64(r.Right)) / 2
-	cy := (int64(r.Top) + int64(r.Bottom)) / 2
-	best := works[0]
-	bestDist := pointRectDistSq(cx, cy, best)
-	for _, work := range works[1:] {
-		if d := pointRectDistSq(cx, cy, work); d < bestDist {
-			best, bestDist = work, d
-		}
-	}
+	best := nearestRectToCenterOf(r, works)
 
 	newW, newH := min(w, rectW(best)), min(h, rectH(best))
 	left := min(max(int64(r.Left), int64(best.Left)), int64(best.Right)-newW)

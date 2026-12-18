@@ -3017,6 +3017,8 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("razerGlitchDetectEnabled", &razerGlitchDetectEnabled),
 	atomicBoolSetting("razerGlitchResetEnabled", &razerGlitchResetEnabled),
 	atomicBoolSetting("windowMemoryEnabled", &windowMemoryEnabled),
+	atomicBoolSetting("windowMemoryTrackMaximized", &windowMemoryTrackMaximized),
+	atomicBoolSetting("windowMemoryTrackMinimized", &windowMemoryTrackMinimized),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -3698,6 +3700,7 @@ func startManualDrag(hwnd windows.Handle, pt wincoe.POINT, viaMissedGestureRecov
 		visualInsetBottom:        insetB,
 	}
 	activeSession.Store(sess)
+	gestureStartCount.Add(1) // see gestureStartCount's doc comment
 	// Apply the gesture cursor from the main thread, not here: this
 	// function runs on the hook thread (called from mouseProc's
 	// WM_LBUTTONDOWN case). See postApplyGestureCursorStart's doc comment.
@@ -3974,6 +3977,7 @@ func tryBeginResizeGestureAt(pt wincoe.POINT, viaMissedGestureRecovery, shiftDow
 		visualInsetBottom:        insetB,
 	}
 	activeSession.Store(sess)
+	gestureStartCount.Add(1) // see gestureStartCount's doc comment
 	// See the identical comment (and full rationale) in startManualDrag's
 	// own analogous call site.
 	postApplyGestureCursorStart(sess.targetWnd)
@@ -7161,6 +7165,9 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		case windowHintTimerID:
 			runWindowHintTimer()
 			return 0
+		case windowRestoreTimerID:
+			runWindowRestoreTimer()
+			return 0
 		case refusalOverlayTimerID:
 			disarmMainThreadTimer(refusalOverlayTimerID, &refusalOverlayTimerArmed, "refusal overlay")
 			// Only hide our own notice; a resize overlay may have replaced it meanwhile.
@@ -9142,6 +9149,8 @@ func init() {
 	snapToEdgesEnabled.Store(true)              // default on actually
 	minimizeWhenCantSendToBack.Store(true)      // default on; only ever triggers after every z-order stage failed for a window
 	razerGlitchResetEnabled.Store(true)         // default on; only matters while razerGlitchDetectEnabled is on
+	windowMemoryTrackMaximized.Store(true)      // default on; a window remembered as maximized is maximized again
+	windowMemoryTrackMinimized.Store(false)     // default off; re-minimizing windows at startup would hide them
 	windowMemoryEnabled.Store(true)             // default on; the position memory only ever acts on windows the user registered
 	disableFileLogging.Store(false)             // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
@@ -10521,6 +10530,8 @@ func winEventProc(hWinEventHook windows.Handle, event uint32, hwnd windows.Handl
 		// })
 	case wincoe.EVENT_SYSTEM_CAPTUREEND: //0x0009:
 		eventName = "EVENT_SYSTEM_CAPTUREEND"
+	case wincoe.EVENT_SYSTEM_MOVESIZEEND: //0x000B:
+		eventName = "EVENT_SYSTEM_MOVESIZEEND"
 	case wincoe.EVENT_CONSOLE_UPDATE_REGION: //0x4002:
 		//This fires when an object (window, button, menu item) is made visible. During a Regedit search,
 		// it might fire if the UI is dynamically popping elements in and out of the view.
@@ -10584,6 +10595,12 @@ func winEventProc(hWinEventHook windows.Handle, event uint32, hwnd windows.Handl
 	// memory look at it soon instead of at its next periodic scan.
 	if event == wincoe.EVENT_OBJECT_SHOW && idChild == 0 {
 		noteWindowShown(hwnd)
+	}
+
+	// The user finished dragging/resizing a window by its title bar or border: a pending restore verification of
+	// it must stand down instead of fighting them.
+	if event == wincoe.EVENT_SYSTEM_MOVESIZEEND {
+		noteWindowMoveSizeEnded(hwnd)
 	}
 
 	// --- THE RECONCILIATION TRIGGER ---

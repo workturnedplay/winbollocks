@@ -43,6 +43,16 @@ var (
 // default on (set in main.go's init()), since it only ever acts on windows the user registered.
 var windowMemoryEnabled atomic.Bool
 
+// windowMemoryTrackMaximized/windowMemoryTrackMinimized are the feature's sub-settings: whether a window remembered
+// as maximized/minimized is put back in that state (and, from the sampling step on, whether those states are
+// remembered at all); with one off, such a window is restored as a normal one at its remembered rect. Persisted like
+// every other systray toggle (see persistedSettings). Maximized defaults on, minimized off (re-minimizing windows at
+// startup would hide them), see init() in main.go.
+var (
+	windowMemoryTrackMaximized atomic.Bool
+	windowMemoryTrackMinimized atomic.Bool
+)
+
 // rulesReloadRetryInterval is how long, after the rules file couldn't be (re)loaded, to wait before trying again
 // even if the file didn't change (a transient lock by an antivirus or indexer), and the minimum gap between
 // failure reports.
@@ -71,6 +81,11 @@ type windowMemoryManager struct {
 	problemCount int
 	lastProblem  string
 
+	// restoreMaximized/restoreMinimized say whether a remembered maximized/minimized state is put back: the live
+	// instance points them at windowMemoryTrackMaximized/windowMemoryTrackMinimized, tests at their own.
+	restoreMaximized *atomic.Bool
+	restoreMinimized *atomic.Bool
+
 	// The scan engine's state, see windowmemory_scan.go.
 	scanning     bool
 	scanOffset   int // where the next scan starts in the window list, after one that ran out of time
@@ -83,13 +98,15 @@ func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter,
 		return nil, fmt.Errorf("newWindowMemoryManager: nil files, writer or source: %w", errManagerSetup)
 	}
 	return &windowMemoryManager{
-		files:        files,
-		writer:       writer,
-		src:          src,
-		now:          time.Now,
-		claims:       make(map[windows.Handle]*claimState),
-		hints:        make(map[windows.Handle]struct{}),
-		openProblems: make(map[scanProblemKey]string),
+		files:            files,
+		writer:           writer,
+		src:              src,
+		now:              time.Now,
+		claims:           make(map[windows.Handle]*claimState),
+		hints:            make(map[windows.Handle]struct{}),
+		openProblems:     make(map[scanProblemKey]string),
+		restoreMaximized: &windowMemoryTrackMaximized,
+		restoreMinimized: &windowMemoryTrackMinimized,
 	}, nil
 }
 
@@ -239,7 +256,7 @@ func (m *windowMemoryManager) claim(hwnd windows.Handle, ref slotRef, owner clai
 			return fmt.Errorf("claim: rule %q slot %d is held by HWND=0x%X: %w", ref.RuleID, ref.Slot, other, errSlotAlreadyClaimed)
 		}
 	}
-	m.claims[hwnd] = &claimState{ref: ref, owner: owner}
+	m.claims[hwnd] = &claimState{ref: ref, owner: owner, restore: m.newPendingRestore()}
 	return nil
 }
 
@@ -411,9 +428,10 @@ func startWindowMemory() {
 	}
 	m.reportProblems("startup window matching", rep.Problems)
 	st := m.status()
-	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d claimed a spot (nothing is moved yet)",
+	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d claimed a spot (each claimed window is put at its spot in a moment)",
 		st.Rules, st.Slots, rep.Scanned, rep.Matched, len(rep.Claimed))
 	armWindowScanTimer()
+	armWindowRestoreTimerIfNeeded(m)
 }
 
 // stopWindowMemory flushes and stops the feature. Idempotent.

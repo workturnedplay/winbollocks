@@ -33,7 +33,7 @@ starts or when a window re-matches after its title changed back.
   `GetClassName`, `InternalGetWindowText`, `OpenProcess`+`QueryFullProcessImageName`, `GetWindowThreadProcessId`).
 - Writes are guarded by `PingWindow` and are async (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`): posted requests
   run FIFO in the target's queue, so the order restore, move, state holds.
-- Timer ids 1-6 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint).
+- Timer ids 1-7 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint, window restore).
   `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235; new ones start at +240.
 - Problems that would repeat every scan go through `noteProblem` (reported once until they clear); one-off ones
   through `reportProblems`.
@@ -77,9 +77,21 @@ starts or when a window re-matches after its title changed back.
 
 Title patterns were changed to whole-title matching after step 5 (see Decisions).
 
-## Next: step 6, the restore executor
+6. Restore executor (`windowmemory_restore.go`). The pending restore lives in `claimState.restore`, so releasing a
+   claim cancels it; `claim` schedules one at now+500ms. A restore tick timer (id 7, 100ms) runs only while something is
+   pending. Deviations: `windowSource` grew the write calls (`ping`, `setRect`, `showAsync`) plus `monitorRect`,
+   `hasActiveGesture` and `gestureStarts`; a maximized window counts as "already there" if it is maximized on the monitor
+   the stored rect belongs to (its snapshot rect is in workspace coordinates and can't be compared); the `MOVESIZEEND`
+   case in `winEventProc` is already wired (`noteWindowMoveSizeEnded`, it only marks the pending verification), step 7 only
+   extends it; `gestureStartCount` (hook thread) lets verification notice a gesture that started and ended since the
+   write. "Suppress sampling while a restore or verification is pending; set the last rect to the target" is left for
+   step 7: sampling must skip a claim whose `restore != nil` and take the written goal as its baseline. The sub-settings
+   are `windowMemoryTrackMaximized` (default on) and `windowMemoryTrackMinimized` (default off), their menu items come in
+   step 10.
 
-Build, then test with `fakeSource` extended with the write calls:
+## Step 6, the restore executor: DONE (see Done, item 6)
+
+The original plan, kept as the reference for what was built:
 
 - Pending restores: map hwnd to `{ref, due, phase, attempts}`. A claim (scan, hint pass or startup assignment)
   schedules one at now+500ms; releasing a claim cancels it. Needs a restore timer (id 7) and the `claimState` growth.
@@ -185,6 +197,16 @@ the config dir must be resolved before the early bootstrap read).
 ## Backlog and pins
 
 - Settings window instead of the ever longer tray menu (it won't fit small screens).
+- Restore relative to the monitor layout: when the layout (resolution, DPI, arrangement) differs from the one a position
+  was last saved under and the slot has no entry for the current layout, `restoreTargetFor` takes the most recent entry
+  of another layout and only clamps it onto the monitors (`fitRectToMonitors`), so the window keeps its absolute pixels.
+  Instead, remember with each entry the rect relative to the monitor it was on (the monitor's rect plus the window's
+  rect as fractions of that monitor's work area), and under another layout map those fractions onto the corresponding
+  monitor (same index, else nearest by position), so the window ends up in a similar place and with a similar
+  proportion of the screen as under the original resolution; keep the clamping as the final safety net, and keep the
+  exact per-layout entry winning once the user placed the window under the new layout. Open: which monitor to pick when
+  the monitor count differs, how to scale sizes between different DPIs, minimum sizes, whether to scale at all when
+  only the DPI changed (same pixel size).
 - Toggle: don't restore a window that re-matches after having been released in this run.
 - Scan cost: the log showed "slow scan: 6.8ms for 23 window(s)". The walk touches every top-level window including
   the hidden ones (hundreds of syscalls). Measure which part dominates; consider raising the 5ms slow-log threshold.

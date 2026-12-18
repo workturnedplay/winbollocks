@@ -27,6 +27,11 @@ type fakeWindow struct {
 	orderErr, pidErr  error
 	pid               uint32
 	rootHwnd          windows.Handle // 0: the window is top-level itself
+
+	pingErr  error       // what ping() reports for it
+	writeErr error       // what setRect()/showAsync() report for it
+	resists  bool        // writes succeed but change nothing, like a window that fights its placement
+	monitor  wincoe.RECT // what monitorRect() reports for it; the zero value means testMonA's
 }
 
 type fakeSource struct {
@@ -38,6 +43,12 @@ type fakeSource struct {
 	walkErr   error
 
 	exeCalls int
+
+	// What the restore executor did to the windows, see windowmemory_restore_test.go.
+	pings        int
+	writes       []fakeWrite
+	gestureOn    windows.Handle // the window an own gesture is active on, 0: none
+	gestureCount uint64         // how many gestures were ever started
 }
 
 func newFakeSource() *fakeSource {

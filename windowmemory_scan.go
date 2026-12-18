@@ -78,6 +78,10 @@ type claimOwner struct {
 type claimState struct {
 	ref   slotRef
 	owner claimOwner
+
+	// restore is the window's pending restore (nil once it is done or given up on), see windowmemory_restore.go.
+	// It lives in the claim so that releasing the claim cancels it.
+	restore *pendingRestore
 }
 
 /* ---------------- Problems that would repeat on every scan ---------------- */
@@ -90,6 +94,7 @@ const (
 	scanOpRoot
 	scanOpWalk
 	scanOpLayout
+	scanOpRestore
 )
 
 type scanProblemKey struct {
@@ -448,6 +453,7 @@ func armWindowScanTimer() {
 func stopWindowScanTimers() {
 	disarmMainThreadTimer(windowScanTimerID, &windowScanTimerArmed, "window memory scan")
 	disarmMainThreadTimer(windowHintTimerID, &windowHintTimerArmed, "window memory hint")
+	disarmMainThreadTimer(windowRestoreTimerID, &windowRestoreTimerArmed, "window memory restore")
 }
 
 // noteWindowShown is winEventProc's entry point, so it must stay O(1).
@@ -468,6 +474,7 @@ func runWindowScanPass(what string, pass func(*windowMemoryManager) (scanReport,
 	if m == nil || !windowMemoryEnabled.Load() {
 		return
 	}
+	defer armWindowRestoreTimerIfNeeded(m) // whatever the pass claimed has a restore scheduled now
 	start := time.Now()
 	rep, err := pass(m)
 	if err != nil {
