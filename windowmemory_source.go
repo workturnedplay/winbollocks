@@ -30,6 +30,7 @@ var (
 	errZOrderWalkTooLong      = errors.New("the top-level window walk exceeded its step limit")
 	errBadLimit               = errors.New("invalid limit")
 	errProcessTimesUnreadable = errors.New("the start time of the window's process can't be read")
+	errWindowThreadUnreadable = errors.New("the GUI state of the window's thread can't be read")
 )
 
 // windowSource is how the window memory manager sees the system: everything it reads, plus the few writes the
@@ -89,6 +90,11 @@ type windowSource interface {
 	// gestureStarts returns how many gestures were ever started, so that a gesture that started and ended between
 	// two readings is noticed too.
 	gestureStarts() uint64
+
+	// inMoveSizeLoop reports whether the window's thread is inside a modal move/size loop, ie. the user is dragging
+	// its title bar or border (the window is then changing under the user's hand, and a maximized one has already
+	// been restored by the system): such a window is not sampled until the loop is over.
+	inMoveSizeLoop(hwnd windows.Handle) (bool, error)
 }
 
 // restoreSwpFlags are the SetWindowPos flags of a restore write: position and size only, async so that a busy
@@ -263,3 +269,19 @@ func (win32WindowSource) hasActiveGesture(hwnd windows.Handle) bool {
 }
 
 func (win32WindowSource) gestureStarts() uint64 { return gestureStartCount.Load() }
+
+func (win32WindowSource) inMoveSizeLoop(hwnd windows.Handle) (bool, error) {
+	if hwnd == 0 {
+		return false, fmt.Errorf("inMoveSizeLoop: HWND is 0: %w", errWindowThreadUnreadable)
+	}
+	var pid uint32
+	tid, tidRes := wincoe.GetWindowThreadProcessId(hwnd, &pid)
+	if tidRes.Failed() {
+		return false, fmt.Errorf("inMoveSizeLoop: GetWindowThreadProcessId(HWND=0x%X) failed: %w: %w", hwnd, errWindowThreadUnreadable, tidRes.Err)
+	}
+	var gti wincoe.GUITHREADINFO
+	if infoRes := wincoe.GetGUIThreadInfo(tid, &gti); infoRes.Failed() {
+		return false, fmt.Errorf("inMoveSizeLoop: GetGUIThreadInfo(thread %d of HWND=0x%X) failed: %w: %w", tid, hwnd, errWindowThreadUnreadable, infoRes.Err)
+	}
+	return gti.Flags&wincoe.GUI_INMOVESIZE != 0, nil
+}

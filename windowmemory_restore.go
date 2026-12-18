@@ -171,11 +171,17 @@ func (m *windowMemoryManager) hasPendingRestores() bool {
 }
 
 // noteMoveSizeEnded records that the user just finished moving/resizing hwnd themselves (EVENT_SYSTEM_MOVESIZEEND),
-// which makes a pending verification of it stand down instead of fighting them.
+// which makes a pending verification of it stand down instead of fighting them, and asks for a sample of it right
+// away (explicitly "finished moving", see sampleTrigger).
 func (m *windowMemoryManager) noteMoveSizeEnded(hwnd windows.Handle) {
-	if cl, ok := m.claims[hwnd]; ok && cl.restore != nil {
+	cl, ok := m.claims[hwnd]
+	if !ok {
+		return
+	}
+	if cl.restore != nil {
 		cl.restore.userMoved = true
 	}
+	m.triggerSample(cl, 0, true)
 }
 
 // slotFor returns the slot ref points at, or nil if its rule or the slot doesn't exist (anymore).
@@ -275,16 +281,34 @@ func (p *restorePass) readLayout() (layoutKey, []monitorGeometry, error) {
 	return p.layout, p.mons, p.layoutErr
 }
 
+// knownLayout is the layout this pass read successfully, or "" if it didn't (yet).
+func (p *restorePass) knownLayout() layoutKey {
+	if p.layoutRead && p.layoutErr == nil {
+		return p.layout
+	}
+	return ""
+}
+
 // finish ends the restore of hwnd: it is done, or not wanted anymore.
 func (p *restorePass) finish(hwnd windows.Handle, cl *claimState) {
 	cl.restore = nil
+	cl.sample.forgetBaseline() // the window's state is unknown now: the sampler takes it as it finds it
 	p.m.noteProblem(&p.rep.Problems, restoreProblemKey(hwnd), nil)
+}
+
+// finishAtGoal is finish for a window that is at goal, or was just put there (and then taken over by the user right
+// away): goal becomes the placement the sampler expects it to keep until the user changes it, so a user move made
+// meanwhile is recorded and nothing else is.
+func (p *restorePass) finishAtGoal(hwnd windows.Handle, cl *claimState, goal restoreGoal) {
+	p.finish(hwnd, cl)
+	cl.sample.adoptBaseline(goal, p.knownLayout(), p.m.src.gestureStarts())
 }
 
 // giveUp ends the restore of hwnd for good and reports why.
 func (p *restorePass) giveUp(hwnd windows.Handle, cl *claimState, cause error) {
 	ref := cl.ref
 	cl.restore = nil
+	cl.sample.forgetBaseline() // it is wherever it is, which must not be mistaken for a placement of the user's
 	p.rep.GaveUp++
 	p.m.noteProblem(&p.rep.Problems, restoreProblemKey(hwnd),
 		fmt.Errorf("restore gave up on HWND=0x%X (rule %q slot %d): %w", hwnd, ref.RuleID, ref.Slot, cause))
@@ -366,7 +390,7 @@ func (p *restorePass) apply(hwnd windows.Handle, cl *claimState) {
 	}
 	if reached {
 		p.rep.Satisfied++
-		p.finish(hwnd, cl)
+		p.finishAtGoal(hwnd, cl, goal)
 		return
 	}
 
@@ -411,7 +435,7 @@ func (p *restorePass) verify(hwnd windows.Handle, cl *claimState) {
 	m, pr := p.m, cl.restore
 
 	if pr.userMoved || m.src.hasActiveGesture(hwnd) || m.src.gestureStarts() != pr.gestureStarts {
-		p.finish(hwnd, cl)
+		p.finishAtGoal(hwnd, cl, pr.goal) // what the user did after the write then shows as a difference to it and is recorded
 		return
 	}
 	snap, err := m.src.snapshot(hwnd)
@@ -435,7 +459,7 @@ func (p *restorePass) verify(hwnd windows.Handle, cl *claimState) {
 	}
 	if reached {
 		p.rep.Satisfied++
-		p.finish(hwnd, cl)
+		p.finishAtGoal(hwnd, cl, pr.goal)
 		return
 	}
 	if pr.writes >= maxRestoreWrites {
@@ -483,6 +507,7 @@ func noteWindowMoveSizeEnded(hwnd windows.Handle) {
 		return
 	}
 	m.noteMoveSizeEnded(hwnd)
+	armWindowSampleTimerIfNeeded(m)
 }
 
 func logRestoreEvents(what string, events []restoreEvent) {

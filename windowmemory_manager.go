@@ -90,6 +90,7 @@ type windowMemoryManager struct {
 	scanning     bool
 	scanOffset   int // where the next scan starts in the window list, after one that ran out of time
 	hints        map[windows.Handle]struct{}
+	sampleOffset int                       // where the next periodic sampling pass starts in the sorted claims, after one that ran out of time
 	openProblems map[scanProblemKey]string // reported failures that haven't cleared yet
 }
 

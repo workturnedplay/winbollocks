@@ -247,6 +247,7 @@ const (
 	WM_APPLY_SHIFT_MIRROR   = wincoe.WM_USER + 225
 	WM_APPLY_GESTURE_CURSOR = wincoe.WM_USER + 230
 	WM_SHOW_REFUSAL_OVERLAY = wincoe.WM_USER + 235
+	WM_GESTURE_ENDED        = wincoe.WM_USER + 240
 
 	// gestureCursorTimerID is the SetTimer nIDEvent used to reassert SetCursor
 	// while a move/resize is active (fights apps that force a private cursor
@@ -4242,9 +4243,13 @@ The compiler instantly recognizes it, creates the variadic backing array right o
 
 func softReset(releaseCapture bool) { //nevermindTODO: use hardReset instead(well no, because it also resets winGestureUsed!) because it now handles the case when Shift tap needs to be inserted if winGestureUsed !
 	//do this first
-	activeSession.Store(nil) //XXX: don't set the innards to nil like state and targetWnd ! because old pointer's contents may still be used by other threads; this is Lock-Free Snapshot or Read-Copy-Update (RCU) pattern.
+	endedSession := activeSession.Swap(nil) //XXX: don't set the innards to nil like state and targetWnd ! because old pointer's contents may still be used by other threads; this is Lock-Free Snapshot or Read-Copy-Update (RCU) pattern.
 	captureHeldForSession.Store(nil)
 	msgHwnd := loadMainMsgHwnd()
+	if releaseCapture && endedSession != nil {
+		// Lets the window position memory sample the window this gesture just placed, see windowmemory_sample.go.
+		postGestureEnded(msgHwnd, endedSession)
+	}
 	/*
 		The Problem: If you call it in the hook, you are releasing capture on the Hook Thread. But window capture is thread-specific.
 		If your SetCapture was originally called by the Main Thread (which is usually where windows and UI live),
@@ -7168,6 +7173,9 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		case windowRestoreTimerID:
 			runWindowRestoreTimer()
 			return 0
+		case windowSampleTimerID:
+			runWindowSampleTimer()
+			return 0
 		case refusalOverlayTimerID:
 			disarmMainThreadTimer(refusalOverlayTimerID, &refusalOverlayTimerArmed, "refusal overlay")
 			// Only hide our own notice; a resize overlay may have replaced it meanwhile.
@@ -7184,6 +7192,11 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 
 	case WM_SHOW_REFUSAL_OVERLAY:
 		showRefusalOverlay(windows.Handle(wParam))
+		return 0
+
+	case WM_GESTURE_ENDED:
+		// Posted by softReset (via postGestureEnded): wParam is the gesture's target, lParam is non-zero if ESC cancelled it.
+		noteWindowGestureEnded(windows.Handle(wParam), lParam != 0)
 		return 0
 
 	case WM_BRING_TO_FRONT:

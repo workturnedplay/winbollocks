@@ -32,6 +32,7 @@ type fakeWindow struct {
 	writeErr error       // what setRect()/showAsync() report for it
 	resists  bool        // writes succeed but change nothing, like a window that fights its placement
 	monitor  wincoe.RECT // what monitorRect() reports for it; the zero value means testMonA's
+	inLoop   bool        // whether the window's thread is inside a modal move/size loop, see inMoveSizeLoop
 }
 
 type fakeSource struct {

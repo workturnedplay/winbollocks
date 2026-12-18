@@ -1374,6 +1374,9 @@ var (
 	procGetWindowRect            = NewBoundProc2(User32, "GetWindowRect", CheckBool)
 	procGetClientRect            = NewBoundProc2(User32, "GetClientRect", CheckBool)
 
+	// GetGUIThreadInfo is answered from kernel state, it never messages a window.
+	procGetGUIThreadInfo = NewBoundProc2(User32, "GetGUIThreadInfo", CheckBool)
+
 	//If the window was previously visible, the return value is nonzero.
 	//If the window was previously hidden, the return value is zero.
 	// so it's technically a CheckBool but it's not an error, it's just an fyi
@@ -4588,6 +4591,30 @@ func GetWindowThreadProcessId(hwnd windows.Handle, pid *uint32) (tid uint32, res
 	// #nosec G115
 	tid = uint32(res.R1)
 	return
+}
+
+// GUITHREADINFO is GetGUIThreadInfo's result (72 bytes on 64-bit Windows).
+type GUITHREADINFO struct {
+	CbSize        uint32
+	Flags         uint32
+	HwndActive    windows.Handle
+	HwndFocus     windows.Handle
+	HwndCapture   windows.Handle
+	HwndMenuOwner windows.Handle
+	HwndMoveSize  windows.Handle
+	HwndCaret     windows.Handle
+	RcCaret       RECT
+}
+
+// GetGUIThreadInfo retrieves information about the GUI state of the thread idThread (0 means the foreground thread),
+// eg. whether it is inside a modal move/size loop: gti.Flags&GUI_INMOVESIZE != 0. It is answered from kernel state
+// and sends no message to any window, so a hung window can't stall the caller. gti.CbSize is set here.
+func GetGUIThreadInfo(idThread uint32, gti *GUITHREADINFO) WinResult {
+	if gti == nil {
+		return WinResult{Err: fmt.Errorf("GetGUIThreadInfo: nil GUITHREADINFO pointer: %w", windows.ERROR_INVALID_PARAMETER)}
+	}
+	gti.CbSize = uint32(unsafe.Sizeof(*gti))
+	return procGetGUIThreadInfo.Call(uintptr(idThread), uintptr(unsafe.Pointer(gti)))
 }
 
 // GetAncestorRaw retrieves the handle to the ancestor of the specified window

@@ -21,6 +21,8 @@ starts or when a window re-matches after its title changed back.
 - `windowmemory_files.go`: files, crash-safe writes, debounced state writer.
 - `windowmemory_manager.go`: manager (claims, reload, startup assignment, live instance `windowMemory`).
 - `windowmemory_scan.go`: scan engine (step 5).
+- `windowmemory_restore.go`: restore executor (step 6).
+- `windowmemory_sample.go`: sampling and recording (step 7).
 - Tests: `fakeSource` and `newTestManager` in `windowmemory_manager_test.go`; `newScanTestManager`, `slotRow`,
   `mustPass` in `windowmemory_scan_test.go`; helpers `mustSucceed`, `mustWriteFile`, `mustWriteState`,
   `appendToTestFile` in `windowmemory_files_test.go`. The manager's clock is `m.now` (inject it in tests).
@@ -33,8 +35,8 @@ starts or when a window re-matches after its title changed back.
   `GetClassName`, `InternalGetWindowText`, `OpenProcess`+`QueryFullProcessImageName`, `GetWindowThreadProcessId`).
 - Writes are guarded by `PingWindow` and are async (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`): posted requests
   run FIFO in the target's queue, so the order restore, move, state holds.
-- Timer ids 1-7 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint, window restore).
-  `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235; new ones start at +240.
+- Timer ids 1-8 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint, window restore, window sample).
+  `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235, +240; new ones start at +245.
 - Problems that would repeat every scan go through `noteProblem` (reported once until they clear); one-off ones
   through `reportProblems`.
 - Never persist HWND or PID. Stored rects are `GetWindowRect` rects (invisible borders included).
@@ -89,6 +91,22 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    are `windowMemoryTrackMaximized` (default on) and `windowMemoryTrackMinimized` (default off), their menu items come in
    step 10.
 
+7. Sampling and recording (`windowmemory_sample.go`). Deviations from the plan: a sample is compared against the claim's
+   BASELINE (`sampleState.baseline`), not against what the slot remembers: the restore executor sets it when it ends
+   (`finishAtGoal`: the goal, which is the FITTED target, with the effective state), a restore that gives up or meets a
+   fullscreen window forgets it and the sampler then seeds it from what it sees (so a window that can't be moved is never
+   mistaken for a user placement), and a layout change forgets it too (the OS shoves windows around then, step 9 will
+   restore them). This is also the answer to the open design point: under a layout with no entry only a real user move is
+   recorded, so no entry is created out of nothing; a remembered state that isn't tracked is kept when the rect is recorded.
+   Periodic sampling runs inside `scan()` (50ms budget, resumes at `sampleOffset`). Triggers: `EVENT_SYSTEM_MOVESIZEEND`
+   (due at once, rect known stable) and the end of our own gesture (`softReset` now `Swap`s the session and posts
+   `WM_GESTURE_ENDED`, due 250ms later, stable unless ESC cancelled it), both via a per-claim `sampleTrigger` and a 100ms
+   timer (id 8) that runs only while a trigger is pending. After a gesture or a native move/size loop the next sample
+   takes the state seen before it as current (`resync`), so a maximized window dragged away isn't snapped back. A window
+   in a native modal move/size loop is not sampled at all (new `wincoe.GetGUIThreadInfo`, `GUI_INMOVESIZE`, instead of
+   the optional `EVENT_SYSTEM_MOVESIZESTART`: stateless, can't get stuck). `ApplyStoredRect` schedules a new restore
+   (after recording the state) instead of writing from the sampler. `persistState()` once per pass that recorded.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -112,7 +130,9 @@ The original plan, kept as the reference for what was built:
 - Needs a way to read the sub-settings (restore maximized / minimized): add `atomic.Bool`s via
   `atomicBoolSetting` (menu items come in step 10).
 
-## Step 7: sampling and recording
+## Step 7, sampling and recording: DONE (see Done, item 7)
+
+The original plan, kept as the reference for what was built:
 
 Each scan, for each claimed window: read the snapshot, build `sampleInput` (`Prev` = last state, or `Cur` on the
 first sample after claiming and after a gesture ends; `GestureActive` from `activeSession`; `RectStable` = same rect

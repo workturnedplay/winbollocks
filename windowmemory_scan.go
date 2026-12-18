@@ -82,6 +82,9 @@ type claimState struct {
 	// restore is the window's pending restore (nil once it is done or given up on), see windowmemory_restore.go.
 	// It lives in the claim so that releasing the claim cancels it.
 	restore *pendingRestore
+
+	// sample is what the sampler knows about the window, see windowmemory_sample.go.
+	sample sampleState
 }
 
 /* ---------------- Problems that would repeat on every scan ---------------- */
@@ -95,6 +98,7 @@ const (
 	scanOpWalk
 	scanOpLayout
 	scanOpRestore
+	scanOpSample
 )
 
 type scanProblemKey struct {
@@ -339,6 +343,9 @@ type scanReport struct {
 	assignReport
 	Released  int  // claims dropped: the window is gone or no longer matches
 	Truncated bool // the time budget ran out before every window was examined
+
+	// Sample is what sampling the claimed windows did in this pass, see windowmemory_sample.go.
+	Sample sampleReport
 }
 
 // beginScan refuses to run a pass inside another one (something in a pass might dispatch messages).
@@ -379,6 +386,8 @@ func (m *windowMemoryManager) scan() (rep scanReport, err error) {
 	}
 	m.forgetProblemsOfDeadWindows()
 	rep.Released = m.releaseStaleClaims(&rep.Problems)
+	rep.Sample = m.sampleClaims(true)
+	rep.Problems = append(rep.Problems, rep.Sample.Problems...)
 
 	classes := m.store.classNames()
 	if len(classes) == 0 {
@@ -454,6 +463,7 @@ func stopWindowScanTimers() {
 	disarmMainThreadTimer(windowScanTimerID, &windowScanTimerArmed, "window memory scan")
 	disarmMainThreadTimer(windowHintTimerID, &windowHintTimerArmed, "window memory hint")
 	disarmMainThreadTimer(windowRestoreTimerID, &windowRestoreTimerArmed, "window memory restore")
+	disarmMainThreadTimer(windowSampleTimerID, &windowSampleTimerArmed, "window memory sample")
 }
 
 // noteWindowShown is winEventProc's entry point, so it must stay O(1).
@@ -485,6 +495,7 @@ func runWindowScanPass(what string, pass func(*windowMemoryManager) (scanReport,
 	for _, c := range rep.Claimed {
 		logf("window position memory: %s: HWND=0x%X claimed rule %q slot %d", what, c.Hwnd, c.Ref.RuleID, c.Ref.Slot)
 	}
+	logSampleReport(what, rep.Sample)
 	if rep.Truncated && rateLimitedLogDue(&lastTruncatedWindowScanLogTime, windowScanLogInterval) {
 		logf("window position memory: %s ran out of its %v budget after %d window(s); the rest follows later (log rate-limited)", what, windowScanBudget, rep.Scanned)
 	}
