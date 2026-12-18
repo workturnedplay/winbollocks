@@ -117,7 +117,7 @@ func (s *sampleState) forgetBaseline() {
 // isn't known.
 func (s *sampleState) adoptBaseline(goal restoreGoal, layout layoutKey, gestureStarts uint64) {
 	s.seeded = true
-	s.baseline = windowPlacement{Rect: goal.Rect, State: goal.State}
+	s.baseline = windowPlacement(goal) // restoreGoal and windowPlacement have the same fields; a new field in either one stops this from compiling, on purpose
 	s.layout = layout
 	s.prev = goal.State
 	s.lastRect = goal.Rect
