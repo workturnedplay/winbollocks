@@ -5531,6 +5531,26 @@ func KillTimer(hwnd windows.Handle, nIDEvent uintptr) WinResult {
 // WM_TIMER is posted to a window when a SetTimer interval elapses.
 const WM_TIMER = 0x0113
 
+// Messages that tell a top-level window the monitors (or what the system knows about them) may have changed.
+const (
+	// WM_SETTINGCHANGE: wParam is the SPI_* action that changed, eg. SPI_SETWORKAREA.
+	WM_SETTINGCHANGE = 0x001A
+	// WM_DISPLAYCHANGE: the display resolution changed.
+	WM_DISPLAYCHANGE = 0x007E
+	// WM_POWERBROADCAST: wParam is a PBT_* event.
+	WM_POWERBROADCAST = 0x0218
+	// WM_DPICHANGED: the DPI of the window's monitor changed (only sent to per-monitor DPI aware windows).
+	WM_DPICHANGED = 0x02E0
+
+	// SPI_SETWORKAREA is the WM_SETTINGCHANGE wParam for a changed work area (taskbar moved/resized/auto-hide toggled, monitors changed).
+	SPI_SETWORKAREA = 0x002F
+
+	// PBT_APMRESUME* are the WM_POWERBROADCAST wParams that say the system woke up.
+	PBT_APMRESUMECRITICAL  = 0x0006
+	PBT_APMRESUMESUSPEND   = 0x0007
+	PBT_APMRESUMEAUTOMATIC = 0x0012
+)
+
 // UnregisterClassW unregisters a window class.
 func UnregisterClassW(lpClassName *uint16, hInstance windows.Handle) WinResult {
 	return procUnregisterClassW.Call(
@@ -6153,8 +6173,12 @@ const (
 const (
 	WM_WTSSESSION_CHANGE = 0x02B1
 
-	WTS_SESSION_LOCK   = 0x7
-	WTS_SESSION_UNLOCK = 0x8
+	WTS_CONSOLE_CONNECT    = 0x1
+	WTS_CONSOLE_DISCONNECT = 0x2
+	WTS_REMOTE_CONNECT     = 0x3
+	WTS_REMOTE_DISCONNECT  = 0x4
+	WTS_SESSION_LOCK       = 0x7
+	WTS_SESSION_UNLOCK     = 0x8
 )
 
 const (
