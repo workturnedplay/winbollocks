@@ -96,6 +96,13 @@ type windowMemoryManager struct {
 	// points it at windowMemoryTrackDuplicates, tests at their own.
 	trackDuplicates *atomic.Bool
 
+	// Layout change handling, see windowmemory_layout.go.
+	layoutQuietUntil     time.Time // the monitors are being changed until then (zero: no quiet period)
+	layoutResettle       bool      // a change happened: the claimed windows are put back in line once the quiet period is over
+	layoutSettleFailures int       // unreadable layouts in a row while settling
+	watchedLayout        layoutKey // the layout key at the previous watch ("" until first seen)
+	settledLayout        layoutKey // the layout the claimed windows were last put in line with
+
 	// The scan engine's state, see windowmemory_scan.go.
 	scanning     bool
 	scanOffset   int // where the next scan starts in the window list, after one that ran out of time

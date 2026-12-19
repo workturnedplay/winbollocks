@@ -7096,6 +7096,14 @@ func wtsSessionChangeName(code uintptr) string {
 		return "lock"
 	case wincoe.WTS_SESSION_UNLOCK:
 		return "unlock"
+	case wincoe.WTS_CONSOLE_CONNECT:
+		return "console connect"
+	case wincoe.WTS_CONSOLE_DISCONNECT:
+		return "console disconnect"
+	case wincoe.WTS_REMOTE_CONNECT:
+		return "remote connect"
+	case wincoe.WTS_REMOTE_DISCONNECT:
+		return "remote disconnect"
 	default:
 		return fmt.Sprintf("0x%x", code)
 	}
@@ -7159,6 +7167,9 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 			return 0
 		case windowSampleTimerID:
 			runWindowSampleTimer()
+			return 0
+		case windowLayoutTimerID:
+			runWindowLayoutTimer()
 			return 0
 		case refusalOverlayTimerID:
 			disarmMainThreadTimer(refusalOverlayTimerID, &refusalOverlayTimerArmed, "refusal overlay")
@@ -7375,8 +7386,39 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 				logf("WTS session %s detected mid-%v; discarding stale drag/resize session for HWND=0x%X", wtsSessionChangeName(wParam), session.mode, session.targetWnd)
 				softReset(true)
 			}
+			if wParam == wincoe.WTS_SESSION_UNLOCK {
+				// The monitors can have been turned off/on or changed while locked.
+				noteWindowLayoutTrigger("session " + wtsSessionChangeName(wParam))
+			}
+		case wincoe.WTS_CONSOLE_CONNECT, wincoe.WTS_CONSOLE_DISCONNECT, wincoe.WTS_REMOTE_CONNECT, wincoe.WTS_REMOTE_DISCONNECT:
+			// A remote session has monitors of its own, so connecting/disconnecting one swaps the monitor layout
+			// under the windows, and the system shoves them around.
+			noteWindowLayoutTrigger("session " + wtsSessionChangeName(wParam))
 		}
 		return 0
+
+	// The next four are broadcast to every top-level window, which the hidden main message window is. They only
+	// start the window position memory's quiet period (see windowmemory_layout.go); the default handling still runs.
+	case wincoe.WM_DISPLAYCHANGE:
+		noteWindowLayoutTrigger("WM_DISPLAYCHANGE")
+		return wincoe.DefWindowProc(hwnd, msg, wParam, lParam).R1
+
+	case wincoe.WM_SETTINGCHANGE:
+		if isWorkAreaSettingChange(wParam) {
+			noteWindowLayoutTrigger("WM_SETTINGCHANGE (work area)")
+		}
+		return wincoe.DefWindowProc(hwnd, msg, wParam, lParam).R1
+
+	case wincoe.WM_DPICHANGED:
+		// Unreliable for a hidden window, the layout watch of the periodic scan is the real detection.
+		noteWindowLayoutTrigger("WM_DPICHANGED")
+		return wincoe.DefWindowProc(hwnd, msg, wParam, lParam).R1
+
+	case wincoe.WM_POWERBROADCAST:
+		if name, ok := powerResumeEventName(wParam); ok {
+			noteWindowLayoutTrigger("WM_POWERBROADCAST " + name)
+		}
+		return wincoe.DefWindowProc(hwnd, msg, wParam, lParam).R1
 
 	case wincoe.WM_QUERYENDSESSION:
 		// system is asking permission to end session

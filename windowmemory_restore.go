@@ -479,6 +479,13 @@ func (m *windowMemoryManager) restoreDue() (rep restoreReport, err error) {
 	}
 	defer end()
 
+	if m.inLayoutQuiet() {
+		// The monitors are being changed: whatever is written now would be for a layout that is about to be gone, and
+		// where a window is found is the system shoving it around. settleLayout schedules every restore afresh once
+		// things have settled, see windowmemory_layout.go.
+		return rep, nil
+	}
+
 	p := &restorePass{m: m, rep: &rep, now: m.now()}
 	for _, hwnd := range slices.Sorted(maps.Keys(m.claims)) {
 		cl := m.claims[hwnd]

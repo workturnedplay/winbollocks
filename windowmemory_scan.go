@@ -99,6 +99,8 @@ const (
 	scanOpLayout
 	scanOpRestore
 	scanOpSample
+	scanOpLayoutWatch  // the layout watch of a scan pass (watchLayout)
+	scanOpLayoutSettle // settling a layout change (settleLayout)
 )
 
 type scanProblemKey struct {
@@ -346,6 +348,9 @@ type scanReport struct {
 
 	// Sample is what sampling the claimed windows did in this pass, see windowmemory_sample.go.
 	Sample sampleReport
+
+	// Layout is what the layout handling did in this pass, see windowmemory_layout.go.
+	Layout layoutReport
 }
 
 // beginScan refuses to run a pass inside another one (something in a pass might dispatch messages).
@@ -386,6 +391,15 @@ func (m *windowMemoryManager) scan() (rep scanReport, err error) {
 	}
 	m.forgetProblemsOfDeadWindows()
 	rep.Released = m.releaseStaleClaims(&rep.Problems)
+	m.watchLayout(&rep.Layout)
+	m.settleLayout(&rep.Layout)
+	rep.Problems = append(rep.Problems, rep.Layout.Problems...)
+	if m.inLayoutQuiet() {
+		// The monitors are being changed: the windows are being shoved around by the system, which must not be
+		// sampled, and a window claimed now would be paired with a slot by where it was shoved to. The claims of
+		// windows that are gone were released above, the rest waits until settleLayout has put everything in line.
+		return rep, nil
+	}
 	rep.Sample = m.sampleClaims(true)
 	rep.Problems = append(rep.Problems, rep.Sample.Problems...)
 
@@ -428,6 +442,11 @@ func (m *windowMemoryManager) scanHinted() (rep scanReport, err error) {
 	}
 	defer end()
 
+	if m.inLayoutQuiet() {
+		clear(m.hints) // the periodic scan picks these windows up once the monitors have settled
+		return rep, nil
+	}
+
 	hinted := slices.Sorted(maps.Keys(m.hints))
 	clear(m.hints)
 	classes := m.store.classNames()
@@ -464,6 +483,7 @@ func stopWindowScanTimers() {
 	disarmMainThreadTimer(windowHintTimerID, &windowHintTimerArmed, "window memory hint")
 	disarmMainThreadTimer(windowRestoreTimerID, &windowRestoreTimerArmed, "window memory restore")
 	disarmMainThreadTimer(windowSampleTimerID, &windowSampleTimerArmed, "window memory sample")
+	disarmMainThreadTimer(windowLayoutTimerID, &windowLayoutTimerArmed, "window memory layout")
 }
 
 // noteWindowShown is winEventProc's entry point, so it must stay O(1).
@@ -495,6 +515,7 @@ func runWindowScanPass(what string, pass func(*windowMemoryManager) (scanReport,
 	for _, c := range rep.Claimed {
 		logf("window position memory: %s: HWND=0x%X claimed rule %q slot %d", what, c.Hwnd, c.Ref.RuleID, c.Ref.Slot)
 	}
+	logLayoutReport(what, rep.Layout)
 	logSampleReport(what, rep.Sample)
 	if rep.Truncated && rateLimitedLogDue(&lastTruncatedWindowScanLogTime, windowScanLogInterval) {
 		logf("window position memory: %s ran out of its %v budget after %d window(s); the rest follows later (log rate-limited)", what, windowScanBudget, rep.Scanned)

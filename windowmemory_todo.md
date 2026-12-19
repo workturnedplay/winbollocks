@@ -35,7 +35,7 @@ starts or when a window re-matches after its title changed back.
   `GetClassName`, `InternalGetWindowText`, `OpenProcess`+`QueryFullProcessImageName`, `GetWindowThreadProcessId`).
 - Writes are guarded by `PingWindow` and are async (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`): posted requests
   run FIFO in the target's queue, so the order restore, move, state holds.
-- Timer ids 1-8 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint, window restore, window sample).
+- Timer ids 1-9 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint, window restore, window sample, window layout).
   `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235, +240, +245; new ones start at +250.
 - Problems that would repeat every scan go through `noteProblem` (reported once until they clear); one-off ones
   through `reportProblems`.
@@ -121,6 +121,19 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    that way too. A notice shown during a gesture stays until `softReset` hides it; one shown after the gesture already
    ended gets a 6s timer. The notice is static at the toggle position (centered on the window, clamped).
 
+9. Layout changes (`windowmemory_layout.go`). Triggers (`noteLayoutTrigger`): `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` with
+   `SPI_SETWORKAREA`, `WM_POWERBROADCAST` resume events, `WM_DPICHANGED`, session console/remote connect/disconnect and
+   unlock, and `watchLayout` (each scan compares the layout key while windows are claimed; an unreadable layout counts
+   as a trigger too). A trigger starts/slides a 1.5s quiet period during which `restoreDue`, `sampleDue`, the scan's
+   sampling and claiming and the hinted scan do nothing (sample triggers and pending restores just wait). When it ends
+   (`settleLayout`, called by the layout timer id 9 and, as a fallback, by every scan) the layout is read and every
+   claim forgets its sampler baseline and gets a FRESH restore (replacing a pending one, whose goal may be for the old
+   layout), which is a cheap no-op for a window already in place. An unreadable layout extends the quiet period by 1s,
+   at most 5 times; then it gives up and the watch is re-seeded silently (so it doesn't re-trigger while unreadable).
+   Not verified on real hardware: that the hidden main message window receives the broadcasts (it is a plain top-level
+   window, not message-only, so it should), and the cost of the per-scan layout read (a rate-limited log fires if it
+   takes over 5ms). Known risk: a window the user moved less than ~2s before a trigger, not yet sampled, is put back.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -185,7 +198,9 @@ The original plan, kept as the reference for what was built:
 - Open: does the notice follow the window (default: static at the toggle position)? Default of "track duplicate
   windows"?
 
-## Step 9: layout changes
+## Step 9: layout changes: DONE (see Done, item 9)
+
+The original plan, kept as the reference for what was built:
 
 Triggers: `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE` (work area), `WM_POWERBROADCAST` resume, the existing
 `WM_WTSSESSION_CHANGE` handler plus remote connect/disconnect (verify that the hidden top-level message window gets
@@ -284,10 +299,7 @@ open while registering.
 
 ## wincoe additions still needed
 
-- `DT_CALCRECT` (0x0400), `GetDC`/`ReleaseDC` wrappers (step 8).
 - `GA_PARENT` (1), if hints ever need it (`GA_ROOT` exists).
-- Message constants: `WM_DISPLAYCHANGE` (0x007E), `WM_DPICHANGED` (0x02E0), `WM_POWERBROADCAST` (0x0218) with the
-  `PBT_*` resume codes, `WM_SETTINGCHANGE` (0x001A) with `SPI_SETWORKAREA`, the extra `WTS_*` session codes (step 9).
 - `SW_SHOWNOACTIVATE` (4). (`SW_SHOWNORMAL` lives in `shellopen.go`.)
 - Optional: `EVENT_SYSTEM_MOVESIZESTART` (0x000A, needs gofmt realignment of that const block),
   `EVENT_OBJECT_NAMECHANGE` (0x800C), `SetWindowPlacement`.

@@ -435,6 +435,9 @@ func (m *windowMemoryManager) sampleDue() (sampleReport, error) {
 		return sampleReport{}, fmt.Errorf("sampleDue: %w", err)
 	}
 	defer end()
+	if m.inLayoutQuiet() {
+		return sampleReport{}, nil // the triggers stay pending, see windowmemory_layout.go
+	}
 	return m.sampleClaims(false), nil
 }
 
