@@ -53,6 +53,12 @@ var (
 	windowMemoryTrackMinimized atomic.Bool
 )
 
+// windowMemoryTrackDuplicates is the sub-setting for identical windows (two Notepads): on, each one registered gets a
+// slot of its own in the rule that covers them and comes back where it was; off, a rule remembers one window only
+// and registering a second identical one is refused. Persisted like every other systray toggle (see
+// persistedSettings), default on, see init() in main.go.
+var windowMemoryTrackDuplicates atomic.Bool
+
 // rulesReloadRetryInterval is how long, after the rules file couldn't be (re)loaded, to wait before trying again
 // even if the file didn't change (a transient lock by an antivirus or indexer), and the minimum gap between
 // failure reports.
@@ -86,6 +92,10 @@ type windowMemoryManager struct {
 	restoreMaximized *atomic.Bool
 	restoreMinimized *atomic.Bool
 
+	// trackDuplicates says whether identical windows are remembered separately, one slot each: the live instance
+	// points it at windowMemoryTrackDuplicates, tests at their own.
+	trackDuplicates *atomic.Bool
+
 	// The scan engine's state, see windowmemory_scan.go.
 	scanning     bool
 	scanOffset   int // where the next scan starts in the window list, after one that ran out of time
@@ -108,6 +118,7 @@ func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter,
 		openProblems:     make(map[scanProblemKey]string),
 		restoreMaximized: &windowMemoryTrackMaximized,
 		restoreMinimized: &windowMemoryTrackMinimized,
+		trackDuplicates:  &windowMemoryTrackDuplicates,
 	}, nil
 }
 

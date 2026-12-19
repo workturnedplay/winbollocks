@@ -214,9 +214,9 @@ var (
 
 	overlayIsShowing atomic.Bool // Tracks overlay visibility to prevent hide spam
 
-	// overlayIsRefusal is true while the overlay shows a red "gesture refused"
-	// notice instead of the green resize text. Main thread only (like overlayText).
-	overlayIsRefusal bool
+	// overlayCurrentKind says what the overlay currently shows: the green resize text or one of the word-wrapped
+	// notices (see overlayKind). Main thread only (like overlayText).
+	overlayCurrentKind overlayKind
 
 	// Reusable GDI brushes
 	magentaBrush windows.Handle
@@ -248,6 +248,7 @@ const (
 	WM_APPLY_GESTURE_CURSOR = wincoe.WM_USER + 230
 	WM_SHOW_REFUSAL_OVERLAY = wincoe.WM_USER + 235
 	WM_GESTURE_ENDED        = wincoe.WM_USER + 240
+	WM_REGISTER_WINDOW      = wincoe.WM_USER + 245
 
 	// gestureCursorTimerID is the SetTimer nIDEvent used to reassert SetCursor
 	// while a move/resize is active (fights apps that force a private cursor
@@ -3020,6 +3021,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("windowMemoryEnabled", &windowMemoryEnabled),
 	atomicBoolSetting("windowMemoryTrackMaximized", &windowMemoryTrackMaximized),
 	atomicBoolSetting("windowMemoryTrackMinimized", &windowMemoryTrackMinimized),
+	atomicBoolSetting("windowMemoryTrackDuplicates", &windowMemoryTrackDuplicates),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -4601,13 +4603,13 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uin
 		}
 
 		// 3. Draw Text
-		// Green single-line text for the resize overlay; red word-wrapped text for a refusal notice.
+		// Green single-line text for the resize overlay; word-wrapped text, colored by its kind (red refusal, green registered, amber not registered), for a notice.
 		textColor, drawFlags := wincoe.ColorGreen, wincoe.DT_CENTER|wincoe.DT_VCENTER|wincoe.DT_SINGLELINE
-		if overlayIsRefusal {
-			textColor, drawFlags = colorRefusalRed, wincoe.DT_CENTER|wincoe.DT_WORDBREAK
-			rect.Left += refusalOverlayPaddingPx
-			rect.Right -= refusalOverlayPaddingPx
-			rect.Top += refusalOverlayPaddingPx
+		if overlayCurrentKind.isNotice() {
+			textColor, drawFlags = overlayCurrentKind.textColor(), noticeDrawTextFlags
+			rect.Left += noticeOverlayPaddingPx
+			rect.Right -= noticeOverlayPaddingPx
+			rect.Top += noticeOverlayPaddingPx
 		}
 		if res4 := wincoe.GdiSetTextColor(hdc, textColor); res4.Failed() {
 			logf("WM_PAINT in overlayWndProc, GdiSetTextColor() failed, err: %v, ignoring the rest of the paint.", res4.Err)
@@ -4646,11 +4648,8 @@ func overlayWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uin
 }
 
 const (
-	overlayDefaultWidth     int32 = 300
-	overlayDefaultHeight    int32 = 50
-	refusalOverlayWidth     int32 = 520
-	refusalOverlayHeight    int32 = 100
-	refusalOverlayPaddingPx int32 = 8
+	overlayDefaultWidth  int32 = 300
+	overlayDefaultHeight int32 = 50
 
 	// colorRefusalRed is a COLORREF (0x00bbggrr).
 	colorRefusalRed uint32 = 0x000000FF
@@ -4659,18 +4658,18 @@ const (
 func updateOverlay(x, y, w, h, startW, startH int32) {
 	text := fmt.Sprintf("Size: %dx%d (delta: %d, %d)", w, h, w-startW, h-startH)
 	// Center the overlay over the window being resized
-	showOverlayCentered(x+w/2, y+h/2, overlayDefaultWidth, overlayDefaultHeight, text, false)
+	showOverlayCentered(x+w/2, y+h/2, overlayDefaultWidth, overlayDefaultHeight, text, overlayKindResize)
 }
 
 // showOverlayCentered shows the shared overlay window ow x oh, centered on (cx,cy).
-// refusal selects the red word-wrapped look (see overlayWndProc). Main thread only.
-func showOverlayCentered(cx, cy, ow, oh int32, text string, refusal bool) {
+// kind selects the look: the green resize text or a word-wrapped notice (see overlayKind and overlayWndProc). Main thread only.
+func showOverlayCentered(cx, cy, ow, oh int32, text string, kind overlayKind) {
 	if overlayHwnd == 0 {
 		return
 	}
 
 	overlayText = text
-	overlayIsRefusal = refusal
+	overlayCurrentKind = kind
 
 	// Center the overlay over (cx,cy)
 	ox := cx - (ow / 2)
@@ -4734,8 +4733,8 @@ func showOverlayCentered(cx, cy, ow, oh int32, text string, refusal bool) {
 		InvalidateRect does not draw anything. It simply tells Windows: "Hey, mark this area as dirty. Next time you have absolutely nothing else to do and the queue is empty, please send me a WM_PAINT." Because your main thread is busy aggressively draining the moveDataChan and calling SetWindowPos for the target window, the queue is never empty. Your overlay's WM_PAINT is starved until you stop dragging the mouse.
 	*/
 	//doneTODO: do I want this to happen unconditionally? or should it be in a systray bool like others?!
-	// A refusal notice is a one-shot (no stream of resize events to trigger later repaints), so it always repaints immediately.
-	if immediateOverlayRepaint.Load() || refusal {
+	// A notice (refusal or registration) is a one-shot (no stream of resize events to trigger later repaints), so it always repaints immediately.
+	if immediateOverlayRepaint.Load() || kind.isNotice() {
 		//res3 := procUpdateWindow.Call(uintptr(overlayHwnd))
 
 		if res3 := wincoe.UpdateWindow(overlayHwnd); res3.Failed() { // <--- Forces immediate synchronous repaint
@@ -4873,30 +4872,7 @@ func showRefusalOverlay(target windows.Handle) {
 	reason := pendingRefusalReason
 	pendingRefusalMu.Unlock()
 
-	var cx, cy int32
-	var r wincoe.RECT
-	if res := wincoe.GetWindowRect(target, &r); res.Succeeded() {
-		cx, cy = r.Left+(r.Right-r.Left)/2, r.Top+(r.Bottom-r.Top)/2
-	} else {
-		var pt wincoe.POINT
-		if res2 := wincoe.GetCursorPos(&pt); res2.Failed() {
-			logf("showRefusalOverlay: neither GetWindowRect (%v) nor GetCursorPos (%v) worked for HWND=0x%X; not showing the notice", res.Err, res2.Err, target)
-			return
-		}
-		cx, cy = pt.X, pt.Y
-	}
-	if work, ok := monitorWorkAreaFor(target); ok {
-		if isExplorerShellSurface(target) {
-			// The taskbar is topmost and re-asserts itself over our (also topmost) notice, so
-			// centering on it hides all but the first line; the desktop hosts span everything.
-			// Center on the monitor's work area instead.
-			cx = work.Left + (work.Right-work.Left)/2
-			cy = work.Top + (work.Bottom-work.Top)/2
-		}
-		cx = max(work.Left+refusalOverlayWidth/2, min(cx, work.Right-refusalOverlayWidth/2))
-		cy = max(work.Top+refusalOverlayHeight/2, min(cy, work.Bottom-refusalOverlayHeight/2))
-	}
-	showOverlayCentered(cx, cy, refusalOverlayWidth, refusalOverlayHeight, "Gesture refused: "+reason, true)
+	showNoticeOverlay(target, overlayKindRefusal, "Gesture refused: "+reason)
 
 	// Restart (not just keep) the timer so a repeated refusal gets a full 1.5s again.
 	disarmMainThreadTimer(refusalOverlayTimerID, &refusalOverlayTimerArmed, "refusal overlay")
@@ -5945,6 +5921,14 @@ func mouseProc(nCode int32, wParam uintptr, lParam unsafe.Pointer) uintptr {
 		// disqualify so we don't steal e.g. Win+Shift+Ctrl chords.
 		shiftOk := !shiftDown || allowShiftHeldBeforeResizeGesture.Load()
 		if winDown && !altDown && !ctrlDown && shiftOk {
+			// RMB while a winkey+LMB move is in progress isn't a resize: it's the chord that registers/un-registers
+			// the dragged window for the window position memory (see windowmemory_register.go). Swallowed like any
+			// other gesture button, its matching up too.
+			if postWindowRegisterChordIfMoving() {
+				markGestureUsedOnce() // see the identical comment in the WM_LBUTTONDOWN case
+				rmbDownSwallowed.Store(true)
+				return 1
+			}
 			started, refused := tryBeginResizeGestureAt(info.Pt, false, shiftDown)
 			markGestureUsedOnce() // see the identical comment in the WM_LBUTTONDOWN case
 
@@ -7179,7 +7163,7 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 		case refusalOverlayTimerID:
 			disarmMainThreadTimer(refusalOverlayTimerID, &refusalOverlayTimerArmed, "refusal overlay")
 			// Only hide our own notice; a resize overlay may have replaced it meanwhile.
-			if overlayIsRefusal && overlayIsShowing.CompareAndSwap(true, false) {
+			if overlayCurrentKind.isNotice() && overlayIsShowing.CompareAndSwap(true, false) {
 				hideOverlay()
 			}
 			return 0
@@ -7197,6 +7181,11 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 	case WM_GESTURE_ENDED:
 		// Posted by softReset (via postGestureEnded): wParam is the gesture's target, lParam is non-zero if ESC cancelled it.
 		noteWindowGestureEnded(windows.Handle(wParam), lParam != 0)
+		return 0
+
+	case WM_REGISTER_WINDOW:
+		// Posted by postWindowRegisterChordIfMoving: wParam is the window being dragged when RMB was pressed.
+		handleWindowRegisterChord(windows.Handle(wParam))
 		return 0
 
 	case WM_BRING_TO_FRONT:
@@ -9164,6 +9153,7 @@ func init() {
 	razerGlitchResetEnabled.Store(true)         // default on; only matters while razerGlitchDetectEnabled is on
 	windowMemoryTrackMaximized.Store(true)      // default on; a window remembered as maximized is maximized again
 	windowMemoryTrackMinimized.Store(false)     // default off; re-minimizing windows at startup would hide them
+	windowMemoryTrackDuplicates.Store(true)     // default on; identical windows (two Notepads) are common, each gets its own slot
 	windowMemoryEnabled.Store(true)             // default on; the position memory only ever acts on windows the user registered
 	disableFileLogging.Store(false)             // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 

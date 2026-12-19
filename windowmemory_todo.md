@@ -36,7 +36,7 @@ starts or when a window re-matches after its title changed back.
 - Writes are guarded by `PingWindow` and are async (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`): posted requests
   run FIFO in the target's queue, so the order restore, move, state holds.
 - Timer ids 1-8 are taken (gesture cursor, move flow, refusal overlay, shell recheck, window scan, window hint, window restore, window sample).
-  `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235, +240; new ones start at +245.
+  `WM_USER` offsets used: +2, +100, +101, +150, +200, +205, +206, +215, +220, +225, +230, +235, +240, +245; new ones start at +250.
 - Problems that would repeat every scan go through `noteProblem` (reported once until they clear); one-off ones
   through `reportProblems`.
 - Never persist HWND or PID. Stored rects are `GetWindowRect` rects (invisible borders included).
@@ -107,6 +107,20 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    the optional `EVENT_SYSTEM_MOVESIZESTART`: stateless, can't get stuck). `ApplyStoredRect` schedules a new restore
    (after recording the state) instead of writing from the sampler. `persistState()` once per pass that recorded.
 
+8. Register/unregister chord and notices (`windowmemory_register.go`, `overlay_notice.go`). RMB-down during a ModeMove
+   gesture posts `WM_REGISTER_WINDOW` (+245) with `session.targetWnd` and is swallowed. The main thread runs
+   `toggleRegistration`: reload the rules if edited (refuses while the rules file is unreadable), claim the window first
+   if the scan hasn't (else it would be registered twice instead of un-registered), `toggleWindow` on a CLONE, edit the
+   rules file (append / cut; `errDuplicateRuleID` reloads and retries with a fresh id), adopt the clone and the edit's
+   stamp, update claims, `persistState`. A freshly registered window is claimed via `claimRegistered`: NO restore (it
+   would undo what the user is still doing) and the sampler baseline is the registered placement, so the final place is
+   recorded by the sample after the gesture ends. Duplicate tracking is the persisted setting
+   `windowMemoryTrackDuplicates`, default ON (menu item still step 10). Overlay: `overlayIsRefusal` became the
+   `overlayKind` enum (resize green, refusal red, registered green, not registered amber), notices are sized from
+   their text (`wincoe.GetDC`/`ReleaseDC`/`DT_CALCRECT`, width min(640, work width - 40)); the refusal overlay is sized
+   that way too. A notice shown during a gesture stays until `softReset` hides it; one shown after the gesture already
+   ended gets a 6s timer. The notice is static at the toggle position (centered on the window, clamped).
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -146,7 +160,9 @@ layout's entry; recording the fitted rect would make it the most recent entry an
 layout (an RDP session could shadow the docked placement). Proposed rule: for an inexact layout compare against
 the applied target and record only on a real user move.
 
-## Step 8: register/unregister chord and notices
+## Step 8: register/unregister chord and notices: DONE (see Done, item 8)
+
+The original plan, kept as the reference for what was built:
 
 - Hook thread: in `mouseProc`'s RMB-down branch, before `tryBeginResizeGestureAt`, if `activeSession` is non-nil
   with mode `ModeMove`, post a new message with the target HWND, swallow the RMB down (and up) as today, keep
