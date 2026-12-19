@@ -168,5 +168,8 @@ func EnumerateMonitors() ([]MonitorInfo, error) {
 	if len(st.monitors) == 0 {
 		errs = append(errs, fmt.Errorf("EnumerateMonitors: %w", ErrNoMonitors))
 	}
-	return st.monitors, errors.Join(errs...)
+	if len(errs) == 0 {
+		return st.monitors, nil
+	}
+	return st.monitors, fmt.Errorf("EnumerateMonitors: %w", errors.Join(errs...))
 }

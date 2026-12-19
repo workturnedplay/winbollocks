@@ -699,7 +699,7 @@ var (
 
 		    1 (Failure): E_FAIL (0x80004005)
 	*/
-	CheckHRESULT WinCheckFunc = func(r1 uintptr, _ error) bool { return int32(r1) < 0 }
+	CheckHRESULT WinCheckFunc = func(r1 uintptr, _ error) bool { return lowInt32(r1) < 0 }
 
 	// CheckErrno identifies a failure for Win32 APIs that return a DWORD error code in r1.
 	// In this convention, 0 (ERROR_SUCCESS) means success, any non-zero value is a failure.
@@ -728,7 +728,7 @@ var (
 	// CheckMinusOne indicates failure if the API returns -1 (specifically for GetMessage).
 	// GetMessage returns a 32-bit int, so on amd64 its -1 arrives zero-extended
 	// (0x00000000FFFFFFFF) and must be compared as int32, not as a full-width uintptr.
-	CheckMinusOne WinCheckFunc = func(r1 uintptr, _ error) bool { return int32(r1) == -1 }
+	CheckMinusOne WinCheckFunc = func(r1 uintptr, _ error) bool { return lowInt32(r1) == -1 }
 
 	// CheckNone never fails. Used for VOID returns or LRESULTs that require manual checking.
 	// XXX: Using anything other than CheckNone and an error outside the 0..255 range happens,
@@ -759,19 +759,19 @@ var (
 		Because Warnings (10...) and Errors (11...) both have the highest bit (bit 31) set, they both evaluate as negative integers (< 0).
 	*/
 	//XXX: not collapsing it to same impl. as CheckHRESULT on purpose!
-	CheckNTSTATUS WinCheckFunc = func(r1 uintptr, _ error) bool { return int32(r1) < 0 }
+	CheckNTSTATUS WinCheckFunc = func(r1 uintptr, _ error) bool { return lowInt32(r1) < 0 }
 
 	//for GetThreadPriority which returns r1 as int,
 	CheckThreadPriority WinCheckFunc = func(r1 uintptr, _ error) bool {
-		return int32(r1) == THREAD_PRIORITY_ERROR_RETURN // aka 0x7fffffff // aka THREAD_PRIORITY_ERROR_RETURN
+		return lowInt32(r1) == THREAD_PRIORITY_ERROR_RETURN // aka 0x7fffffff // aka THREAD_PRIORITY_ERROR_RETURN
 	}
 
 	CheckCLRInvalid WinCheckFunc = func(r1 uintptr, _ error) bool {
-		return uint32(r1) == CLR_INVALID // aka 0xffffffff
+		return lowDWORD(r1) == CLR_INVALID // aka 0xffffffff
 	}
 
 	CheckGDIError WinCheckFunc = func(r1 uintptr, _ error) bool {
-		return uint32(r1) == GDIError // aka 0xffffffff
+		return lowDWORD(r1) == GDIError // aka 0xffffffff
 	}
 
 	// CheckStringLength returns true (failure) only if r1 is 0 AND an actual error is set.
@@ -809,6 +809,20 @@ func CheckEquals(expected uintptr) WinCheckFunc {
 const CLR_INVALID uint32 = 0xffffffff
 const GDIError = uint32(0xffffffff)
 
+// lowDWORD returns the low 32 bits of r1. On amd64 a Win32 API returning a 32-bit value (DWORD, UINT, COLORREF...)
+// only defines the low 32 bits of the 64-bit r1 register, the upper ones can be zero- or sign-extension garbage,
+// so comparisons against 32-bit values must go through this (or lowInt32) instead of using r1 as is.
+func lowDWORD(r1 uintptr) uint32 {
+	// #nosec G115 -- intentional truncation: only the low 32 bits of r1 are significant for a 32-bit return value
+	return uint32(r1)
+}
+
+// lowInt32 is lowDWORD reinterpreted as signed, for APIs returning an int, an HRESULT or an NTSTATUS.
+func lowInt32(r1 uintptr) int32 {
+	// #nosec G115 -- intentional reinterpretation: the low 32 bits of r1 as a signed value
+	return int32(lowDWORD(r1))
+}
+
 // WinResult is the way to check for syscall's state after running it
 // WinResult.CallStatus is the raw GetLastError() of the call, guaranteed to be it(and it was reset to 0 before each call by Go) by Go runtime / SyscallN()
 // but you should use WinResult.Failed() or .Success() first, to know if an error was afoot, then WinResult.Err is that error, else it's nil!
@@ -836,10 +850,12 @@ func (r WinResult) Succeeded() bool {
 	return r.Err == nil
 }
 
-// Error , once this method is defined, fmt.Sprintf("%v", res) or %w will automatically invoke Error() and output a clean,
+// String (not Error: with a value receiver both WinResult and *WinResult would implement the error interface, which is
+// ambiguous, see gopls' ptrtoerror; the error of a call is in WinResult.Err), once this method is defined,
+// fmt.Sprintf("%v", res) will automatically invoke String() and output a clean,
 //
 //	human-readable string instead of the raw struct layout.
-func (r WinResult) Error() string {
+func (r WinResult) String() string {
 	if r.Err != nil {
 		return fmt.Sprintf("R1: %v, CallStatus(aka GetLastError): %v, actual error(based on CheckFunc and CallStatus): %v", r.R1, r.CallStatus, r.Err)
 	}
@@ -1493,6 +1509,12 @@ var (
 
 	procDrawText = NewBoundProc5(User32, "DrawTextW", CheckZero)
 	procFillRect = NewBoundProc3(User32, "FillRect", CheckZero)
+
+	// GetDC returns a DC for hwnd's client area (0: the whole screen); NULL is the failure.
+	procGetDC = NewBoundProc1(User32, "GetDC", CheckNull)
+
+	// ReleaseDC returns 1 if the DC was released and 0 if it wasn't; it has no GetLastError, so CheckNone.
+	procReleaseDC = NewBoundProc2(User32, "ReleaseDC", CheckNone)
 
 	// procGdiSetTextColor     = gdi32.NewProc("SetTextColor")
 	// procGdiSetBkMode        = gdi32.NewProc("SetBkMode")
@@ -4418,6 +4440,7 @@ const (
 	DT_WORDBREAK  uint32 = 0x00000010
 	DT_SINGLELINE uint32 = 0x00000020
 	DT_NOCLIP     uint32 = 0x00000100
+	DT_CALCRECT   uint32 = 0x00000400
 )
 
 // DrawTextLengthNullTerminated tells DrawText to assume text is null-terminated.
@@ -4434,6 +4457,18 @@ func DrawText(hdc windows.Handle, text *uint16, length int32, rect *RECT, format
 		uintptr(length),
 		uintptr(unsafe.Pointer(rect)), //uintptr cast must be inline here to cause it to escape to heap due to go:uintptrescapes
 		uintptr(format))
+}
+
+// GetDC retrieves a device context for the client area of hwnd (0: the whole screen). Every successful call
+// must be paired with ReleaseDC.
+func GetDC(hwnd windows.Handle) (windows.Handle, WinResult) {
+	res := procGetDC.Call(uintptr(hwnd))
+	return windows.Handle(res.R1), res
+}
+
+// ReleaseDC releases a device context obtained with GetDC, reporting whether it was released.
+func ReleaseDC(hwnd, hdc windows.Handle) bool {
+	return procReleaseDC.Call(uintptr(hwnd), uintptr(hdc)).R1 != 0
 }
 
 // InvalidateRect adds a rectangle to the specified window's update region.
