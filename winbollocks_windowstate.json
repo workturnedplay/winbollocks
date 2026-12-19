@@ -1,1 +1,37 @@
-{"version":1,"rules":{"r1":{"slots":[{"layouts":[{"layout":"x","left":100,"top":100,"right":900,"bottom":700,"state":"normal"}]}]}}}
+{
+  "version": 1,
+  "rules": {
+    "r1": {
+      "slots": [
+        {
+          "layouts": [
+            {
+              "layout": "x",
+              "left": 100,
+              "top": 100,
+              "right": 900,
+              "bottom": 700,
+              "state": "normal"
+            }
+          ]
+        }
+      ]
+    },
+    "r2": {
+      "slots": [
+        {
+          "layouts": [
+            {
+              "layout": "0,0,3840,2160@144",
+              "left": 535,
+              "top": 119,
+              "right": 2287,
+              "bottom": 1085,
+              "state": "normal"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
