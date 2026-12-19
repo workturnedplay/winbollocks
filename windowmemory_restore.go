@@ -111,9 +111,10 @@ type pendingRestore struct {
 
 // restoreEvent is one write made to a window, for the logs.
 type restoreEvent struct {
-	Hwnd windows.Handle
-	Ref  slotRef
-	Goal restoreGoal
+	Hwnd     windows.Handle
+	Ref      slotRef
+	Goal     restoreGoal
+	Adjusted bool // the remembered rect wasn't reachable on the current monitors and was fitted onto them (restoreTarget.Adjusted)
 }
 
 // restoreReport is the outcome of one restoreDue pass.
@@ -400,7 +401,7 @@ func (p *restorePass) apply(hwnd windows.Handle, cl *claimState) {
 	}
 	p.pings++
 	if pingErr := m.src.ping(hwnd); pingErr != nil {
-		p.fail(hwnd, cl, restoreHangBackoff, fmt.Errorf("pinging it: %w", pingErr))
+		p.fail(hwnd, cl, restoreHangBackoff, fmt.Errorf("pinging it: %w: %w", errWindowUnresponsive, pingErr))
 		return
 	}
 	if writeErr := m.writeGoal(hwnd, snap.State, goal); writeErr != nil {
@@ -420,7 +421,7 @@ func (p *restorePass) apply(hwnd windows.Handle, cl *claimState) {
 	pr.gestureStarts = m.src.gestureStarts()
 	pr.userMoved = false
 	m.noteProblem(&p.rep.Problems, restoreProblemKey(hwnd), nil)
-	ev := restoreEvent{Hwnd: hwnd, Ref: cl.ref, Goal: goal}
+	ev := restoreEvent{Hwnd: hwnd, Ref: cl.ref, Goal: goal, Adjusted: target.Adjusted}
 	if pr.writes == 1 {
 		p.rep.Written = append(p.rep.Written, ev)
 	} else {
@@ -543,6 +544,7 @@ func runWindowRestoreTimer() {
 	m.reportProblems("restore", rep.Problems)
 	logRestoreEvents("put", rep.Written)
 	logRestoreEvents("put again (the first write didn't stick)", rep.Rewritten)
+	m.noteClampedRestores(rep.Written, rep.Rewritten)
 	if elapsed := time.Since(start); elapsed > windowRestoreSlowThreshold && rateLimitedLogDue(&lastSlowWindowRestoreLogTime, windowScanLogInterval) {
 		logf("window position memory: slow restore pass: %v (%d written, %d rewritten, %d already in place, %d given up, deferred=%v) (log rate-limited)",
 			elapsed, len(rep.Written), len(rep.Rewritten), rep.Satisfied, rep.GaveUp, rep.Deferred)

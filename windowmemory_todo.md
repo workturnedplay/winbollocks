@@ -134,6 +134,23 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    window, not message-only, so it should), and the cost of the per-scan layout read (a rate-limited log fires if it
    takes over 5ms). Known risk: a window the user moved less than ~2s before a trigger, not yet sampled, is put back.
 
+10. Notifications, menu, settings (`windowmemory_notify.go`, `windowmemory_menu.go`). Every problem still goes through
+   `reportProblems`; `noteProblem` now hands out `*windowProblem` (same message, unwraps to the cause, remembers its
+   `scanProblemKey`), and `classifyProblem` sorts them (elevated/UIPI, unresponsive via the new `errWindowUnresponsive`
+   wrapped by the restore's ping failure, move failed = any other restore-op problem, layout clamped, process name,
+   files, other). The notifier reports once per (kind, window+op) until `noteProblem(nil)` (a success) forgets it, prunes
+   dead windows, batches everything pending into ONE notice (< 250 chars, program names from the claims, the full list
+   stays in the log) and hands it to `m.notify` (`showTrayInfo`, now returning whether it was requested; nil in tests).
+   A refused notice is retried after `noticeRetryDelay`, at most `maxNoticeAttempts` times. The state writer's `onError`
+   is an `asyncProblemSink` (goroutine-safe) drained by the main thread's next `reportProblems`. "Layout clamped" is new:
+   `restoreEvent.Adjusted` (restoreTarget.Adjusted) is announced by `noteClampedRestores` under `scanOpClamp`, forgotten
+   at the next layout settle. Menu ids 33-39 (master toggle, restore maximized, restore minimized, track duplicates, greyed
+   status line, open config folder, open log folder), all in `windowmemory_menu.go`; the master toggle is LIVE
+   (`applyWindowMemoryEnabled`: `startWindowMemory` is idempotent, `stopWindowMemory` flushes and stops), the sub-toggles
+   are greyed while it is off. The folders open from a goroutine (`openFolderAsync`); the log folder is the directory of
+   the open log file (until step 12 it is the same as the config folder). Not verified on real hardware: the balloon text
+   with a long program list, and toggling the master switch while windows are claimed.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -210,7 +227,9 @@ restoring (the OS shoves windows around on monitor removal and that must not be 
 settles: recompute the key, restore every claimed window to the new layout's placement (the "already there" test
 makes a no-op cheap), then resume sampling. The scan must also honour the quiet period.
 
-## Step 10: notifications, menu, settings
+## Step 10: notifications, menu, settings: DONE (see Done, item 10)
+
+The original plan, kept as the reference for what was built:
 
 - Failure aggregator: kinds access denied (UIPI), unresponsive, move failed, layout clamped, process name
   unreadable, bad rules/state file. Report once per (kind, window) until a success clears it; prune dead windows;

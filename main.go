@@ -2746,19 +2746,22 @@ var lastTrayInfoUnixNano atomic.Int64
 // showTrayInfo displays a transient balloon/toast notification from the
 // system tray icon. msg is always logged via logf regardless of whether
 // the balloon itself ends up rate-limited (see showTrayInfoMinInterval).
-func showTrayInfo(title, msg string) {
+//
+// It reports whether the balloon was actually requested from the shell: false means it was rate-limited away, lost a
+// race with a concurrent caller or the shell call failed, so a caller that must get its message across should retry later.
+func showTrayInfo(title, msg string) bool {
 	now := time.Now().UnixNano()
 	last := lastTrayInfoUnixNano.Load()
 	if now-last < int64(showTrayInfoMinInterval) {
 		logf("systray info(notshown-ratelimited): %s", msg)
-		return // rate-limited; already logged above
+		return false // rate-limited; already logged above
 	}
 	if !lastTrayInfoUnixNano.CompareAndSwap(last, now) {
 		// Lost a race with a concurrent caller that just claimed this
 		// window; let that one own the actual balloon call instead of
 		// double-showing.
 		logf("systray info(notshown-lostrace): %s", msg)
-		return
+		return false
 	}
 	logf("systray info(shown): %s", msg)
 
@@ -2776,7 +2779,9 @@ func showTrayInfo(title, msg string) {
 	copyUTF16Truncated(trayIcon.SzInfo[:], msg)
 	if res1 := wincoe.ShellNotifyIcon(wincoe.NIM_MODIFY, &trayIcon); res1.Failed() {
 		logf("Failed to update tray icon info: %v", res1.Err)
+		return false
 	}
+	return true
 }
 
 // formatHeldInputState reports which of the tracked modifier keys
@@ -7856,6 +7861,8 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_RESET,
 				razerGlitchResetMenuText(), razerGlitchResetEnabled.Load(), !razerGlitchDetectEnabled.Load())
 
+			appendWindowMemoryMenuItems(hMenu)
+
 			{
 				// Read-only diagnostic row, grayed/disabled so it can never
 				// be "selected" -- it's informational only. Recomputed
@@ -8078,6 +8085,10 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 			case MENU_TOGGLE_RAZER_GLITCH_RESET:
 				toggleAndPersist(&razerGlitchResetEnabled)
 				logRazerGlitchFixState("was changed via the systray")
+
+			case MENU_TOGGLE_WINDOW_MEMORY, MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED, MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED,
+				MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES, MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
+				handleWindowMemoryMenuCommand(cmd)
 
 			case MENU_EXIT:
 				//procUnhookWindowsHookEx.Call(uintptr(mouseHook))

@@ -166,6 +166,7 @@ func (m *windowMemoryManager) watchLayout(rep *layoutReport) {
 // resettleClaims makes every claimed window forget what is known about its placement and schedules a fresh restore
 // for it, replacing a restore that was pending (its goal may be for the layout that is gone). Returns how many.
 func (m *windowMemoryManager) resettleClaims() int {
+	m.notifier.forgetOp(scanOpClamp) // the monitors changed: a window fitted onto them again is news again
 	for _, cl := range m.claims {
 		cl.sample.forgetBaseline()
 		cl.restore = m.newPendingRestore()

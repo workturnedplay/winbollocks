@@ -87,6 +87,13 @@ type windowMemoryManager struct {
 	problemCount int
 	lastProblem  string
 
+	// The systray notices, see windowmemory_notify.go. notify is showTrayInfo in the live instance and nil in tests
+	// that don't care (a nil notify drops the notices, which were logged anyway); asyncSink collects the problems
+	// of other goroutines (the state writer's) for the main thread's next reportProblems.
+	notifier  problemNotifier
+	notify    func(title, msg string) bool
+	asyncSink *asyncProblemSink
+
 	// restoreMaximized/restoreMinimized say whether a remembered maximized/minimized state is put back: the live
 	// instance points them at windowMemoryTrackMaximized/windowMemoryTrackMinimized, tests at their own.
 	restoreMaximized *atomic.Bool
@@ -131,17 +138,19 @@ func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter,
 
 /* ---------------- Problems & status ---------------- */
 
-// reportProblems logs every problem (the systray reporting comes on top of this later) and remembers the last one
-// for the status line.
+// reportProblems logs every problem (and queues it for the aggregated systray notice, see windowmemory_notify.go) and
+// remembers the last one for the status line. Problems found on other goroutines (the state writer's) are taken in too.
 func (m *windowMemoryManager) reportProblems(where string, problems []error) {
-	for _, p := range problems {
+	for _, p := range m.withAsyncProblems(problems) {
 		if p == nil {
 			continue
 		}
 		m.problemCount++
 		m.lastProblem = p.Error()
 		logf("window position memory: %s: %v", where, p)
+		m.queueNotice(p)
 	}
+	m.flushNotices()
 }
 
 // windowMemoryStatus is what the (later) read-only systray status line shows.
@@ -408,6 +417,10 @@ var windowMemory *windowMemoryManager
 // startWindowMemory sets the feature up. Nothing in here is fatal: if the files can't be read the feature stays
 // off for this run (and writes nothing), and the rest of the program carries on.
 func startWindowMemory() {
+	if windowMemory != nil {
+		logf("window position memory: already running, not starting it again")
+		return
+	}
 	if !windowMemoryEnabled.Load() {
 		logf("window position memory is turned off (windowMemoryEnabled in %s)", settingsFilePath)
 		return
@@ -417,7 +430,8 @@ func startWindowMemory() {
 		logf("window position memory: off for this run: %v", err)
 		return
 	}
-	writer, err := newWindowStateWriter(files, stateWriteDebounce, stateWriteMaxDelay, nil)
+	sink := &asyncProblemSink{} // the writer goroutine's failures, handed over to the main thread: see reportProblems
+	writer, err := newWindowStateWriter(files, stateWriteDebounce, stateWriteMaxDelay, sink.add)
 	if err != nil {
 		logf("window position memory: off for this run: %v", err)
 		return
@@ -433,6 +447,8 @@ func startWindowMemory() {
 		closeWriter()
 		return
 	}
+	m.asyncSink = sink
+	m.notify = showTrayInfo // before start(): problems found while loading the files are announced too
 	if err = m.start(); err != nil {
 		logf("window position memory: off for this run, and nothing will be written: %v", err)
 		showTrayInfo(selfName, "Window position memory is off for this run: its files couldn't be read (see the log).")

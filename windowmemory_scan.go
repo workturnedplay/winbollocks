@@ -101,6 +101,7 @@ const (
 	scanOpSample
 	scanOpLayoutWatch  // the layout watch of a scan pass (watchLayout)
 	scanOpLayoutSettle // settling a layout change (settleLayout)
+	scanOpClamp        // a restore had to fit a remembered place onto the monitors (see problemKindLayoutClamped)
 )
 
 type scanProblemKey struct {
@@ -113,6 +114,7 @@ type scanProblemKey struct {
 func (m *windowMemoryManager) noteProblem(problems *[]error, key scanProblemKey, err error) {
 	if err == nil {
 		delete(m.openProblems, key)
+		m.notifier.forgetKey(key) // the problem is over: a later one is news again, and an unshown notice is moot
 		return
 	}
 	msg := err.Error()
@@ -120,13 +122,14 @@ func (m *windowMemoryManager) noteProblem(problems *[]error, key scanProblemKey,
 		return
 	}
 	m.openProblems[key] = msg
-	*problems = append(*problems, err)
+	*problems = append(*problems, &windowProblem{key: key, err: err}) // reads exactly like err, but remembers what it was about
 }
 
 func (m *windowMemoryManager) forgetProblemsOfDeadWindows() {
 	maps.DeleteFunc(m.openProblems, func(key scanProblemKey, _ string) bool {
 		return key.hwnd != 0 && !m.src.isAlive(key.hwnd)
 	})
+	m.notifier.forgetDeadWindows(m.src.isAlive)
 }
 
 /* ---------------- Claiming ---------------- */
