@@ -20,6 +20,17 @@ func readRulesFileText(t *testing.T, m *windowMemoryManager) string {
 	return string(data)
 }
 
+// parseRulesFileOf parses the rules file as it is on disk right now. Tests must look at the parsed rules, not search
+// the text: rulesFileHeader documents the format with comment lines that contain "[rule r1]", "auto = true" etc.
+func parseRulesFileOf(t *testing.T, m *windowMemoryManager) rulesFileResult {
+	t.Helper()
+	rr := mustParseRules(t, readRulesFileText(t, m))
+	if len(rr.Problems) != 0 {
+		t.Fatalf("the rules file has problems: %v", rr.Problems)
+	}
+	return rr
+}
+
 func TestRegisterAndUnregisterAWindow(t *testing.T) {
 	src := newFakeSource()
 	win := src.add(1, notepadWindow(snapAt(100, 100, 500, 400)))
@@ -41,8 +52,8 @@ func TestRegisterAndUnregisterAWindow(t *testing.T) {
 	if want := (windowPlacement{Rect: testRect(100, 100, 500, 400), State: windowStateNormal}); !cl.sample.seeded || cl.sample.baseline != want || cl.sample.layout != "L" {
 		t.Errorf("the sampler's baseline must be the registered placement: %+v", cl.sample)
 	}
-	if text := readRulesFileText(t, m); !strings.Contains(text, "[rule r1]") || !strings.Contains(text, "auto = true") {
-		t.Errorf("the rule must be in the rules file: %s", text)
+	if rr := parseRulesFileOf(t, m); len(rr.Rules) != 1 || rr.Rules[0].ID != "r1" || !rr.Rules[0].Auto || len(rr.ReservedIDs) != 0 {
+		t.Errorf("the rule must be in the rules file: %+v", rr.Rules)
 	}
 	if r, s := m.store.counts(); r != 1 || s != 1 {
 		t.Errorf("counts %d/%d", r, s)
@@ -64,8 +75,8 @@ func TestRegisterAndUnregisterAWindow(t *testing.T) {
 	if r, s := m.store.counts(); r != 0 || s != 0 {
 		t.Errorf("counts %d/%d", r, s)
 	}
-	if text := readRulesFileText(t, m); strings.Contains(text, "[rule r1]") {
-		t.Errorf("the rule must be gone from the rules file: %s", text)
+	if rr := parseRulesFileOf(t, m); len(rr.Rules) != 0 || len(rr.ReservedIDs) != 0 {
+		t.Errorf("the rule must be gone from the rules file: %+v reserved %v", rr.Rules, rr.ReservedIDs)
 	}
 }
 
