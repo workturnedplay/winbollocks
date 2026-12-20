@@ -311,7 +311,7 @@ func TestClampedRestoreIsAnnounced(t *testing.T) {
 	if len(rec.texts) != 1 {
 		t.Errorf("once per window: %q", rec.texts)
 	}
-	m.resettleClaims()
+	m.resettleClaims(true)
 	*clock = clock.Add(noticeRetryDelay)
 	m.noteClampedRestores(rep.Written)
 	if len(rec.texts) != 2 {

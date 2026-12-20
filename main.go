@@ -3027,6 +3027,8 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("windowMemoryTrackMaximized", &windowMemoryTrackMaximized),
 	atomicBoolSetting("windowMemoryTrackMinimized", &windowMemoryTrackMinimized),
 	atomicBoolSetting("windowMemoryTrackDuplicates", &windowMemoryTrackDuplicates),
+	atomicBoolSetting("windowMemoryRememberMoves", &windowMemoryRememberMoves),
+	atomicBoolSetting("windowMemoryRestoreAtStartup", &windowMemoryRestoreAtStartup),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -8087,7 +8089,8 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 				logRazerGlitchFixState("was changed via the systray")
 
 			case MENU_TOGGLE_WINDOW_MEMORY, MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED, MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED,
-				MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES, MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
+				MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES, MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP,
+				MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
 				handleWindowMemoryMenuCommand(cmd)
 
 			case MENU_EXIT:
@@ -9208,7 +9211,10 @@ func init() {
 	windowMemoryTrackMinimized.Store(false)     // default off; re-minimizing windows at startup would hide them
 	windowMemoryTrackDuplicates.Store(true)     // default on; identical windows (two Notepads) are common, each gets its own slot
 	windowMemoryEnabled.Store(true)             // default on; the position memory only ever acts on windows the user registered
-	disableFileLogging.Store(false)             // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
+
+	windowMemoryRememberMoves.Store(true)     // default on; off = only the placement a window had when it was registered is remembered
+	windowMemoryRestoreAtStartup.Store(false) // default off; the windows already open when the feature starts are left where they are
+	disableFileLogging.Store(false)           // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
 	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
 	allowShiftHeldBeforeResizeGesture.Store(true)               // default on; shift+winkey+RMB starts resize with Shift effect applied

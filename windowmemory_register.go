@@ -384,7 +384,11 @@ func runWindowRegisterChord(target windows.Handle) (overlayKind, string) {
 		logf("window position memory: register: %v", err)
 		return overlayKindNotRegistered, registerFailureText(err)
 	}
-	return overlayKindRegistered, registerSuccessText(out.Toggle, displayPath(m.files.rulesPath))
+	kind := overlayKindRegistered
+	if out.Toggle.Outcome == toggleRemovedSlot {
+		kind = overlayKindUnregistered // blue, so that at a glance it can't be taken for a registration
+	}
+	return kind, registerSuccessText(out.Toggle, displayPath(m.files.rulesPath))
 }
 
 // handleWindowRegisterChord is wndProc's entry point for WM_REGISTER_WINDOW. Main thread only.

@@ -41,6 +41,11 @@ const (
 	windowMemoryStatusProblemMaxRunes = 120
 )
 
+const (
+	MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES     = 40
+	MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP = 41
+)
+
 // menuEscape makes s safe as a menu item's text: '&' would otherwise turn the next character into a mnemonic.
 func menuEscape(s string) string { return strings.ReplaceAll(s, "&", "&&") }
 
@@ -76,6 +81,12 @@ func appendWindowMemoryMenuItems(hMenu windows.Handle) {
 	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES,
 		"Window memory: remember identical windows (eg. two Notepads) separately, one spot each (off = a rule remembers one window only)",
 		windowMemoryTrackDuplicates.Load(), off)
+	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES,
+		"Window memory: remember where you move/resize registered windows (off = only the place they had when registered is remembered and restored whenever they appear; to remember a new place, un-register and register the window again)",
+		windowMemoryRememberMoves.Load(), off)
+	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP,
+		"Window memory: also put the windows that are already open when winbollocks starts (or this feature is switched on) back at their remembered place (off = they are left where they are)",
+		windowMemoryRestoreAtStartup.Load(), off)
 	appendMenuChecked(hMenu, wincoe.MF_STRING|wincoe.MF_GRAYED|wincoe.MF_DISABLED, MENU_WINDOW_MEMORY_STATUS, menuEscape(windowMemoryStatusText()))
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_CONFIG_FOLDER, "Open the config folder (settings, window rules and remembered positions)")
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_LOG_FOLDER, "Open the log folder")
@@ -147,6 +158,10 @@ func handleWindowMemoryMenuCommand(cmd uint32) {
 		toggleAndPersist(&windowMemoryTrackMinimized)
 	case MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES:
 		toggleAndPersist(&windowMemoryTrackDuplicates)
+	case MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES:
+		toggleAndPersist(&windowMemoryRememberMoves)
+	case MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP:
+		toggleAndPersist(&windowMemoryRestoreAtStartup)
 	case MENU_OPEN_CONFIG_FOLDER:
 		openFolderAsync("config", configFolderPath)
 	case MENU_OPEN_LOG_FOLDER:

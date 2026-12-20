@@ -102,6 +102,7 @@ const (
 	scanOpLayoutWatch  // the layout watch of a scan pass (watchLayout)
 	scanOpLayoutSettle // settling a layout change (settleLayout)
 	scanOpClamp        // a restore had to fit a remembered place onto the monitors (see problemKindLayoutClamped)
+	scanOpMoveLoop     // the sampler couldn't tell whether a window's thread is in a modal move/size loop (logged only)
 )
 
 type scanProblemKey struct {
@@ -283,6 +284,15 @@ func (m *windowMemoryManager) assignOpenWindows() (assignReport, error) {
 	hwnds := m.listWindows(&rep.Problems)
 	if _, err := m.claimWindows(hwnds, classes, 0, &rep); err != nil {
 		return rep, fmt.Errorf("assignOpenWindows: %w", err)
+	}
+	if !m.restoreAtStartup.Load() {
+		// Claimed, but left where they are: no restore (claim scheduled one), the sampler seeds its baseline from
+		// wherever it finds them, so that isn't mistaken for a placement of the user's either.
+		for _, c := range rep.Claimed {
+			if cl, ok := m.claims[c.Hwnd]; ok {
+				cl.restore = nil
+			}
+		}
 	}
 	return rep, nil
 }

@@ -7,8 +7,10 @@ code can't say: decisions, the remaining design, open questions. Update it after
 
 The user registers a window (winkey+LMB move gesture, then RMB while moving). winbollocks then remembers that
 window's position, size and maximized/minimized state per monitor layout, and puts it back whenever a matching
-window appears, and at startup. The stored position always wins, also over where the window is when winbollocks
-starts or when a window re-matches after its title changed back.
+window appears. The stored position always wins when a window re-matches after its title changed back. At startup
+(or when the master switch is turned on) the windows that are already open are only restored if the systray option
+"restore the windows already open" is on (default off). With "remember where you move registered windows" off (default
+on) only the placement given at registration is remembered, to change it the window is un-registered and registered again.
 
 ## Code map
 
@@ -150,6 +152,17 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    are greyed while it is off. The folders open from a goroutine (`openFolderAsync`); the log folder is the directory of
    the open log file (until step 12 it is the same as the config folder). Not verified on real hardware: the balloon text
    with a long program list, and toggling the master switch while windows are claimed.
+
+10b. Two options (`windowMemoryRememberMoves`, default on; `windowMemoryRestoreAtStartup`, default off; menu ids 40/41,
+   persisted). Remember moves off: `samplePass.sample` forgets the baseline and consumes the trigger and records nothing
+   (neither rect nor state, and no `ApplyStoredRect` either), and `settleLayout` only re-restores the claims when the
+   layout key really changed (`resettleClaims(restore)`), so a resume from sleep doesn't undo placements. Restore at startup
+   off: `assignOpenWindows` clears the restore `claim` scheduled for the windows it claimed (they stay claimed, the
+   sampler seeds from where they are); this also covers the master toggle being turned on live. The sampler's
+   `inMoveSizeLoop` failure (eg. an elevated console, UIPI) no longer is a systray problem: it is logged once per window
+   (`scanOpMoveLoop`) and the window is sampled as if it was not in a loop. The un-registered notice has its own color
+   (`overlayKindUnregistered`, light blue). Manual test 2 ("move the window while winbollocks is down, then start it: the
+   stored position wins") now needs the startup option on.
 
 ## Step 6, the restore executor: DONE (see Done, item 6)
 

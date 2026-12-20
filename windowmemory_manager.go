@@ -59,6 +59,19 @@ var (
 // persistedSettings), default on, see init() in main.go.
 var windowMemoryTrackDuplicates atomic.Bool
 
+// windowMemoryRememberMoves is the sub-setting for what happens after a window was registered: on, every placement the
+// user gives it (moves, resizes, maximizing/minimizing) is remembered by the sampler; off, only the placement it had when
+// it was registered is, and it is restored to that whenever it (re)appears, so remembering a new place means
+// un-registering and registering it again. Persisted like every other systray toggle (see persistedSettings), default on,
+// see init() in main.go.
+var windowMemoryRememberMoves atomic.Bool
+
+// windowMemoryRestoreAtStartup is the sub-setting for the windows that are already open when the feature starts (winbollocks
+// was just started, or the master switch was just turned on): on, they are put at their remembered place like any window that
+// appears; off, they are claimed but left where they are. Persisted like every other systray toggle (see persistedSettings),
+// default off, see init() in main.go.
+var windowMemoryRestoreAtStartup atomic.Bool
+
 // rulesReloadRetryInterval is how long, after the rules file couldn't be (re)loaded, to wait before trying again
 // even if the file didn't change (a transient lock by an antivirus or indexer), and the minimum gap between
 // failure reports.
@@ -103,6 +116,14 @@ type windowMemoryManager struct {
 	// points it at windowMemoryTrackDuplicates, tests at their own.
 	trackDuplicates *atomic.Bool
 
+	// rememberMoves says whether the sampler records what the user does to a registered window: the live instance points
+	// it at windowMemoryRememberMoves, tests at their own.
+	rememberMoves *atomic.Bool
+
+	// restoreAtStartup says whether the windows that are open when the feature starts are restored: the live instance
+	// points it at windowMemoryRestoreAtStartup, tests at their own.
+	restoreAtStartup *atomic.Bool
+
 	// Layout change handling, see windowmemory_layout.go.
 	layoutQuietUntil     time.Time // the monitors are being changed until then (zero: no quiet period)
 	layoutResettle       bool      // a change happened: the claimed windows are put back in line once the quiet period is over
@@ -133,6 +154,8 @@ func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter,
 		restoreMaximized: &windowMemoryTrackMaximized,
 		restoreMinimized: &windowMemoryTrackMinimized,
 		trackDuplicates:  &windowMemoryTrackDuplicates,
+		rememberMoves:    &windowMemoryRememberMoves,
+		restoreAtStartup: &windowMemoryRestoreAtStartup,
 	}, nil
 }
 
@@ -463,8 +486,12 @@ func startWindowMemory() {
 	}
 	m.reportProblems("startup window matching", rep.Problems)
 	st := m.status()
-	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d claimed a spot (each claimed window is put at its spot in a moment)",
-		st.Rules, st.Slots, rep.Scanned, rep.Matched, len(rep.Claimed))
+	startupNote := "each claimed window is put at its spot in a moment"
+	if !m.restoreAtStartup.Load() {
+		startupNote = "they are left where they are, restoring the windows that were already open is off in the systray"
+	}
+	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d claimed a spot (%s)",
+		st.Rules, st.Slots, rep.Scanned, rep.Matched, len(rep.Claimed), startupNote)
 	armWindowScanTimer()
 	armWindowRestoreTimerIfNeeded(m)
 }

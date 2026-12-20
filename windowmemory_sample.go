@@ -233,29 +233,57 @@ func (p *samplePass) sample(hwnd windows.Handle, cl *claimState) {
 	stableHint := due && s.trigger.stable
 	key := scanProblemKey{hwnd: hwnd, op: scanOpSample}
 
+	if !m.rememberMoves.Load() {
+		// Only the placement given at registration counts (see windowMemoryRememberMoves): nothing the user does to the
+		// window afterwards is recorded, and a window that is still there is never put back. The baseline is forgotten,
+		// so that turning the option on again takes the window as it is then instead of recording the difference.
+		s.forgetBaseline()
+		s.consumeTrigger(due)
+		return
+	}
+
 	if m.src.hasActiveGesture(hwnd) {
 		s.resync = true
 		s.consumeTrigger(due) // the gesture's end asks for a new one
 		return
 	}
-	inLoop, err := m.src.inMoveSizeLoop(hwnd)
-	if err != nil {
-		s.consumeTrigger(due) // the periodic scan tries again
-		m.noteProblem(&p.rep.Problems, key, fmt.Errorf("sample: HWND=0x%X (rule %q slot %d): %w", hwnd, cl.ref.RuleID, cl.ref.Slot, err))
-		return
-	}
+	inLoop := p.inMoveSizeLoop(hwnd, cl)
 	if inLoop {
 		s.resync = true // the trigger stays: the end of the loop may be racing the thread's flag being cleared
 		return
 	}
 
 	p.rep.Sampled++
-	err = p.settle(hwnd, cl, stableHint)
+	err := p.settle(hwnd, cl, stableHint)
 	s.consumeTrigger(due)
 	if err != nil {
 		err = fmt.Errorf("sample: HWND=0x%X (rule %q slot %d): %w", hwnd, cl.ref.RuleID, cl.ref.Slot, err)
 	}
 	m.noteProblem(&p.rep.Problems, key, err)
+}
+
+// inMoveSizeLoop is src.inMoveSizeLoop for the sampler, where not being able to tell is not worth stopping for: the GUI
+// state of a thread can't be read for eg. the windows of elevated processes (UIPI), such as an Administrator console
+// (classic conhost, class ConsoleWindowClass) while winbollocks isn't elevated. Such a window is sampled as if it was not
+// in a loop, which the sampler's rect-stability rule (and the MOVESIZEEND trigger) already makes safe. The failure is
+// logged once per window until it clears, and deliberately NOT announced in the systray.
+func (p *samplePass) inMoveSizeLoop(hwnd windows.Handle, cl *claimState) bool {
+	m := p.m
+	key := scanProblemKey{hwnd: hwnd, op: scanOpMoveLoop}
+	inLoop, err := m.src.inMoveSizeLoop(hwnd)
+	if err == nil {
+		if _, open := m.openProblems[key]; !open {
+			return inLoop
+		}
+	} else {
+		err = fmt.Errorf("sample: HWND=0x%X (rule %q slot %d): can't tell whether it is being dragged (elevated window?), sampling it anyway: %w", hwnd, cl.ref.RuleID, cl.ref.Slot, err)
+	}
+	var fresh []error
+	m.noteProblem(&fresh, key, err)
+	for _, e := range fresh {
+		logf("window position memory: %v", e)
+	}
+	return inLoop
 }
 
 // settle reads the window and judges it.

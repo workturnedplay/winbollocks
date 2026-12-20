@@ -165,11 +165,13 @@ func (m *windowMemoryManager) watchLayout(rep *layoutReport) {
 
 // resettleClaims makes every claimed window forget what is known about its placement and schedules a fresh restore
 // for it, replacing a restore that was pending (its goal may be for the layout that is gone). Returns how many.
-func (m *windowMemoryManager) resettleClaims() int {
+func (m *windowMemoryManager) resettleClaims(restore bool) int {
 	m.notifier.forgetOp(scanOpClamp) // the monitors changed: a window fitted onto them again is news again
 	for _, cl := range m.claims {
 		cl.sample.forgetBaseline()
-		cl.restore = m.newPendingRestore()
+		if restore { // false: only the baselines are forgotten, see settleLayout
+			cl.restore = m.newPendingRestore()
+		}
 	}
 	return len(m.claims)
 }
@@ -203,7 +205,10 @@ func (m *windowMemoryManager) settleLayout(rep *layoutReport) {
 	rep.Settled, rep.Layout, rep.Previous = true, layout, m.settledLayout
 	m.watchedLayout, m.settledLayout = layout, layout
 	m.layoutResettle, m.layoutSettleFailures = false, 0
-	rep.Resettled = m.resettleClaims()
+	// With remembering moves off nothing tracks where the user put a window since it was registered, so putting every
+	// claimed window back would also undo placements made on purpose, after eg. every resume from sleep; only a really
+	// different layout (which is what the system shoves windows around for) is worth that.
+	rep.Resettled = m.resettleClaims(m.rememberMoves.Load() || rep.Previous != layout)
 }
 
 // settleLayoutDue is settleLayout as a pass of its own (the layout timer's), guarded like every other pass.

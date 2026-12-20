@@ -34,11 +34,12 @@ func TestEstimateNoticeTextSize(t *testing.T) {
 }
 
 func TestOverlayKinds(t *testing.T) {
-	if overlayKindResize.isNotice() || !overlayKindRefusal.isNotice() || !overlayKindRegistered.isNotice() || !overlayKindNotRegistered.isNotice() {
+	if overlayKindResize.isNotice() || !overlayKindRefusal.isNotice() || !overlayKindRegistered.isNotice() || !overlayKindNotRegistered.isNotice() || !overlayKindUnregistered.isNotice() {
 		t.Error("only the resize text is not a notice")
 	}
 	if overlayKindRefusal.textColor() != colorRefusalRed || overlayKindNotRegistered.textColor() != colorNoticeAmber ||
-		overlayKindRegistered.textColor() != wincoe.ColorGreen || overlayKindResize.textColor() != wincoe.ColorGreen {
+		overlayKindRegistered.textColor() != wincoe.ColorGreen || overlayKindResize.textColor() != wincoe.ColorGreen ||
+		overlayKindUnregistered.textColor() != colorNoticeUnregistered || overlayKindUnregistered.textColor() == overlayKindRegistered.textColor() {
 		t.Error("wrong colors")
 	}
 }

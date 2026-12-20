@@ -39,8 +39,9 @@ type overlayKind uint8
 const (
 	overlayKindResize        overlayKind = iota // green single line: the live size while resizing
 	overlayKindRefusal                          // red notice: a gesture was refused
-	overlayKindRegistered                       // green notice: a window was (un)registered
+	overlayKindRegistered                       // green notice: a window was registered
 	overlayKindNotRegistered                    // amber notice: it couldn't be (un)registered
+	overlayKindUnregistered                     // blue notice: a window was un-registered (not green, so it can't be taken for a registration)
 )
 
 // isNotice reports whether k is a word-wrapped notice (as opposed to the resize text).
@@ -53,6 +54,8 @@ func (k overlayKind) textColor() uint32 {
 		return colorRefusalRed
 	case overlayKindNotRegistered:
 		return colorNoticeAmber
+	case overlayKindUnregistered:
+		return colorNoticeUnregistered
 	case overlayKindResize, overlayKindRegistered:
 		return wincoe.ColorGreen
 	}
@@ -62,6 +65,9 @@ func (k overlayKind) textColor() uint32 {
 const (
 	// colorNoticeAmber is a COLORREF (0x00bbggrr).
 	colorNoticeAmber uint32 = 0x0000BFFF
+
+	// colorNoticeUnregistered is light blue, a COLORREF (0x00bbggrr).
+	colorNoticeUnregistered uint32 = 0x00FFC800
 
 	// noticeDrawTextFlags is how notices are laid out, both when painted and when measured.
 	noticeDrawTextFlags = wincoe.DT_CENTER | wincoe.DT_WORDBREAK
