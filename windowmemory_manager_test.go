@@ -28,11 +28,12 @@ type fakeWindow struct {
 	pid               uint32
 	rootHwnd          windows.Handle // 0: the window is top-level itself
 
-	pingErr  error       // what ping() reports for it
-	writeErr error       // what setRect()/showAsync() report for it
-	resists  bool        // writes succeed but change nothing, like a window that fights its placement
-	monitor  wincoe.RECT // what monitorRect() reports for it; the zero value means testMonA's
-	inLoop   bool        // whether the window's thread is inside a modal move/size loop, see inMoveSizeLoop
+	pingErr  error          // what ping() reports for it
+	writeErr error          // what setRect()/showAsync() report for it
+	resists  bool           // writes succeed but change nothing, like a window that fights its placement
+	monitor  wincoe.RECT    // what monitorRect() reports for it; the zero value means testMonA's
+	inLoop   bool           // whether the window's thread is inside a modal move/size loop, see inMoveSizeLoop
+	owner    windows.Handle // the window that owns it (0: none; a missing or dead one counts as none), see ownerOf
 }
 
 type fakeSource struct {

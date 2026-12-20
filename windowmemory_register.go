@@ -133,7 +133,11 @@ func (m *windowMemoryManager) readRegistrationTarget(hwnd windows.Handle, proble
 	t.who = who
 	t.owner = claimOwner{pid: pid, exe: who.Exe}
 	t.layout = layout
-	t.placement = windowPlacement{Rect: snap.Rect, State: snap.State}
+	owner, ownerErr := m.ownerOffsetOf(hwnd, snap.Rect)
+	if ownerErr != nil {
+		*problems = append(*problems, fmt.Errorf("readRegistrationTarget: registering HWND=0x%X without an owner offset: %w", hwnd, ownerErr))
+	}
+	t.placement = windowPlacement{Rect: snap.Rect, State: snap.State, Owner: owner}
 	return t, nil
 }
 

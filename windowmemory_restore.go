@@ -94,6 +94,7 @@ const (
 type restoreGoal struct {
 	Rect  wincoe.RECT
 	State windowShowState
+	Owner ownerOffset // see windowPlacement.Owner
 }
 
 // pendingRestore is the restore a claimed window still has to go through, see claimState.restore.
@@ -102,6 +103,9 @@ type pendingRestore struct {
 	due      time.Time
 	writes   int // how many times the placement was written to the window
 	failures int // failed attempts since the last successful step
+
+	// ownerWaits counts how often this restore waited for its owner's own restore, see ownerAdjustedTarget.
+	ownerWaits int
 
 	// The rest only has a meaning in restorePhaseVerify.
 	goal          restoreGoal
@@ -132,7 +136,7 @@ type restoreReport struct {
 // restoreGoalFor turns the remembered placement into what is to be restored, honoring the sub-settings: a state the
 // user doesn't want tracked is not restored, the window is simply left normal.
 func restoreGoalFor(p windowPlacement, trackMaximized, trackMinimized bool) restoreGoal {
-	g := restoreGoal{Rect: p.Rect, State: windowStateNormal}
+	g := restoreGoal{Rect: p.Rect, State: windowStateNormal, Owner: p.Owner}
 	switch {
 	case p.State == windowStateMaximized && trackMaximized:
 		g.State = windowStateMaximized
@@ -382,6 +386,14 @@ func (p *restorePass) apply(hwnd windows.Handle, cl *claimState) {
 	if err != nil {
 		p.fail(hwnd, cl, restoreRetryDelay, err)
 		return
+	}
+	target, deferred, err := p.ownerAdjustedTarget(hwnd, cl, target, mons)
+	if err != nil {
+		p.fail(hwnd, cl, restoreRetryDelay, err)
+		return
+	}
+	if deferred {
+		return // the owner is still being put back, see ownerAdjustedTarget
 	}
 	goal := restoreGoalFor(target.Placement, m.restoreMaximized.Load(), m.restoreMinimized.Load())
 	reached, err := m.goalReached(hwnd, goal, snap, mons)

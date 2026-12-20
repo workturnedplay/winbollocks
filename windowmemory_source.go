@@ -84,6 +84,11 @@ type windowSource interface {
 	// monitorRect returns the full rect of the monitor the window is on (the nearest one if it is on none).
 	monitorRect(hwnd windows.Handle) (wincoe.RECT, error)
 
+	// ownerOf returns the owner of the window (GW_OWNER, eg. what a dialog belongs to), its rect and its monitor. The
+	// zero value and a nil error mean that there is no usable owner: none, or one that is hidden or minimized (its rect
+	// would mean nothing); an error means the owner couldn't be read.
+	ownerOf(hwnd windows.Handle) (ownerInfo, error)
+
 	// hasActiveGesture reports whether one of our own move/resize gestures is active on the window.
 	hasActiveGesture(hwnd windows.Handle) bool
 
@@ -261,6 +266,25 @@ func (win32WindowSource) monitorRect(hwnd windows.Handle) (wincoe.RECT, error) {
 		return wincoe.RECT{}, fmt.Errorf("monitorRect: GetMonitorInfo(0x%X) for HWND=0x%X failed: %w", hMon, hwnd, res.Err)
 	}
 	return mi.RcMonitor, nil
+}
+
+func (s win32WindowSource) ownerOf(hwnd windows.Handle) (ownerInfo, error) {
+	owner, err := wincoe.GetRelatedWindow(hwnd, wincoe.GW_OWNER)
+	if err != nil {
+		return ownerInfo{}, fmt.Errorf("ownerOf: %w", err)
+	}
+	if owner == 0 || !wincoe.IsWindowVisible(owner) || wincoe.IsIconic(owner) {
+		return ownerInfo{}, nil
+	}
+	var r wincoe.RECT
+	if res := wincoe.GetWindowRect(owner, &r); res.Failed() {
+		return ownerInfo{}, fmt.Errorf("ownerOf: GetWindowRect(owner HWND=0x%X of HWND=0x%X) failed: %w", owner, hwnd, res.Err)
+	}
+	mon, err := s.monitorRect(owner)
+	if err != nil {
+		return ownerInfo{}, fmt.Errorf("ownerOf: %w", err)
+	}
+	return ownerInfo{Hwnd: owner, Rect: r, Monitor: mon}, nil
 }
 
 func (win32WindowSource) hasActiveGesture(hwnd windows.Handle) bool {

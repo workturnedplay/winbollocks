@@ -102,7 +102,7 @@ const (
 var filesProblemSentinels = [...]error{
 	errRulesUnreadable, errStateUnreadable, errStateUnusable, errStagingLeftover, errRulesEditRace, errFileTooBig,
 	errBadRulesFile, errBadStateFile, errStateVersion, errDuplicateRuleID, errRuleLimit, errUnknownRule, errInvalidRule,
-	errNotRegularFile, errStateWriteFailed,
+	errNotRegularFile, errStateWriteFailed, errInvalidOwnerOffset,
 	errEmptyPattern, errPatternTooLong, errBadPatternAnchor, errTrailingEscape, errBadEscape,
 }
 

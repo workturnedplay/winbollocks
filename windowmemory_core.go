@@ -165,6 +165,10 @@ func (s windowShowState) String() string {
 type windowPlacement struct {
 	Rect  wincoe.RECT
 	State windowShowState
+
+	// Owner is where the window sat relative to its owner (a dialog's), see ownerOffset; the zero value for a window
+	// without a usable owner. Rect stays the fallback for when the owner isn't there.
+	Owner ownerOffset
 }
 
 func validatePlacement(p windowPlacement) error {
@@ -173,6 +177,9 @@ func validatePlacement(p windowPlacement) error {
 	}
 	if p.State > windowStateMinimized {
 		return fmt.Errorf("validatePlacement: state %v: %w", p.State, errInvalidState)
+	}
+	if err := validateOwnerOffset(p.Owner); err != nil {
+		return fmt.Errorf("validatePlacement: %w", err)
 	}
 	return nil
 }

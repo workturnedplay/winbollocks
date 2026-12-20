@@ -159,10 +159,24 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    layout key really changed (`resettleClaims(restore)`), so a resume from sleep doesn't undo placements. Restore at startup
    off: `assignOpenWindows` clears the restore `claim` scheduled for the windows it claimed (they stay claimed, the
    sampler seeds from where they are); this also covers the master toggle being turned on live. The sampler's
-   `inMoveSizeLoop` failure (eg. an elevated console, UIPI) no longer is a systray problem: it is logged once per window
+   `inMoveSizeLoop` failure (seen for a classic console window even with everything elevated, cause unknown) no longer is a systray problem: it is logged once per window
    (`scanOpMoveLoop`) and the window is sampled as if it was not in a loop. The un-registered notice has its own color
    (`overlayKindUnregistered`, light blue). Manual test 2 ("move the window while winbollocks is down, then start it: the
    stored position wins") now needs the startup option on.
+
+11. Owned windows (`windowmemory_owner.go`). `windowPlacement.Owner` (and the same field in `restoreGoal`, which
+   `adoptBaseline`/`claimRegistered` convert from/to) is an `ownerOffset{Valid, DX, DY, SameMonitor}`: the window's
+   Left/Top minus its owner's, and whether both were on one monitor. The owner is `GW_OWNER` via the new
+   `windowSource.ownerOf` (owner, its rect, its monitor; no owner, a hidden or a minimized one = the zero value). It is
+   read at registration (`readRegistrationTarget`) and by the sampler whenever it records a rect (`remember`; a state-only
+   record keeps the stored offset). The restore (`restorePass.ownerAdjustedTarget`, called from `apply`) puts the window at
+   owner rect + offset and fits that onto the monitors (only the owner's monitor if `SameMonitor`), falling back to the
+   absolute rect when there is no usable owner; if the owner is itself claimed and has a restore pending it waits
+   (`restoreBusyRetryDelay` steps, at most `maxOwnerRestoreWaits`), which is the "owners first" ordering. State file: an
+   optional `"owner": {"dx","dy","same_monitor"}` object per layout entry, `stateFileVersion` stays 1 (an older build
+   reading and rewriting the file drops the offsets, nothing else). The `GW_OWNER` branch of `win32WindowSource.ownerOf` has
+   no test (it needs a visible owner window); the offset is relative to the owner's top-left, not its center. The
+   `inMoveSizeLoop` failure for a classic console window is NOT UIPI (seen with everything elevated), cause unknown.
 
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
@@ -256,7 +270,9 @@ The original plan, kept as the reference for what was built:
 - Open: the master toggle needs live start/stop (`windowMemoryEnabled` is only read at startup): make
   `startWindowMemory`/`stopWindowMemory` re-entrant, or label it "applies after restart".
 
-## Step 11: owned windows (dialogs)
+## Step 11: owned windows (dialogs): DONE (see Done, item 11)
+
+The original plan, kept as the reference for what was built:
 
 Extend `windowPlacement` with an optional owner offset (dx, dy relative to the owner's rect) and a "same monitor as
 owner" flag, plus optional JSON fields. Detect ownership at registration (`GetRelatedWindow(GW_OWNER)` /

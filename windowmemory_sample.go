@@ -263,8 +263,9 @@ func (p *samplePass) sample(hwnd windows.Handle, cl *claimState) {
 }
 
 // inMoveSizeLoop is src.inMoveSizeLoop for the sampler, where not being able to tell is not worth stopping for: the GUI
-// state of a thread can't be read for eg. the windows of elevated processes (UIPI), such as an Administrator console
-// (classic conhost, class ConsoleWindowClass) while winbollocks isn't elevated. Such a window is sampled as if it was not
+// state of a thread can't always be read (observed: GetGUIThreadInfo fails with ERROR_INVALID_PARAMETER for a classic
+// console window, class ConsoleWindowClass, even with both winbollocks and the console elevated, so it isn't UIPI; the
+// cause is unknown). Such a window is sampled as if it was not
 // in a loop, which the sampler's rect-stability rule (and the MOVESIZEEND trigger) already makes safe. The failure is
 // logged once per window until it clears, and deliberately NOT announced in the systray.
 func (p *samplePass) inMoveSizeLoop(hwnd windows.Handle, cl *claimState) bool {
@@ -276,7 +277,7 @@ func (p *samplePass) inMoveSizeLoop(hwnd windows.Handle, cl *claimState) bool {
 			return inLoop
 		}
 	} else {
-		err = fmt.Errorf("sample: HWND=0x%X (rule %q slot %d): can't tell whether it is being dragged (elevated window?), sampling it anyway: %w", hwnd, cl.ref.RuleID, cl.ref.Slot, err)
+		err = fmt.Errorf("sample: HWND=0x%X (rule %q slot %d): can't tell whether it is being dragged (cause unknown, seen for classic console windows), sampling it anyway: %w", hwnd, cl.ref.RuleID, cl.ref.Slot, err)
 	}
 	var fresh []error
 	m.noteProblem(&fresh, key, err)
@@ -379,13 +380,20 @@ func (p *samplePass) remember(hwnd windows.Handle, cl *claimState, slot *windowS
 		s.baseline.State = snap.State
 		d.RecordState = false
 	}
+	var ownerErr error
 	if d.RecordRect || d.RecordState {
-		np := windowPlacement{Rect: s.baseline.Rect, State: s.baseline.State}
+		np := windowPlacement{Rect: s.baseline.Rect, State: s.baseline.State, Owner: s.baseline.Owner}
 		if hasStored {
 			np.State = stored.State // keeps a remembered state that isn't tracked
+			np.Owner = stored.Owner // and the owner offset, unless the rect is recorded just below
 		}
 		if d.RecordRect {
 			np.Rect = snap.Rect
+			// The offset to the owner moves with the window (the zero value for a window without a usable owner).
+			np.Owner, ownerErr = m.ownerOffsetOf(hwnd, snap.Rect)
+			if ownerErr != nil {
+				ownerErr = fmt.Errorf("remember: the position is remembered without its owner offset: %w", ownerErr)
+			}
 		}
 		if d.RecordState {
 			np.State = snap.State
@@ -395,6 +403,7 @@ func (p *samplePass) remember(hwnd windows.Handle, cl *claimState, slot *windowS
 		}
 		if d.RecordRect {
 			s.baseline.Rect = snap.Rect
+			s.baseline.Owner = np.Owner
 		}
 		if d.RecordState {
 			s.baseline.State = snap.State
@@ -406,7 +415,7 @@ func (p *samplePass) remember(hwnd windows.Handle, cl *claimState, slot *windowS
 		cl.restore = m.newPendingRestore() // when it ends the baseline is the remembered placement again
 		p.rep.Reapplied++
 	}
-	return nil
+	return ownerErr
 }
 
 // sampleClaims samples the claimed windows: all of them if periodic (within windowScanBudget, resuming where it

@@ -396,6 +396,9 @@ type layoutEntryJSON struct {
 	Right  int32  `json:"right"`
 	Bottom int32  `json:"bottom"`
 	State  string `json:"state"`
+
+	// Owner is only there for a window that had a usable owner (a dialog), see ownerOffset.
+	Owner *ownerStateJSON `json:"owner,omitempty"`
 }
 
 func parseWindowShowState(s string) (windowShowState, error) {
@@ -443,7 +446,7 @@ func slotsFromJSON(id string, rs ruleStateJSON) ([]windowSlot, []error) {
 				problems = append(problems, fmt.Errorf("state file, rule %q, slot %d, layout %q: %w", id, si, e.Layout, stateErr))
 				continue
 			}
-			p := windowPlacement{Rect: wincoe.RECT{Left: e.Left, Top: e.Top, Right: e.Right, Bottom: e.Bottom}, State: state}
+			p := windowPlacement{Rect: wincoe.RECT{Left: e.Left, Top: e.Top, Right: e.Right, Bottom: e.Bottom}, State: state, Owner: ownerFromJSON(e.Owner)}
 			if setErr := slot.set(layoutKey(e.Layout), p); setErr != nil {
 				problems = append(problems, fmt.Errorf("state file, rule %q, slot %d: %w", id, si, setErr))
 			}
@@ -508,6 +511,7 @@ func ruleStateFromSlots(slots []windowSlot) ruleStateJSON {
 				Right:  e.Placement.Rect.Right,
 				Bottom: e.Placement.Rect.Bottom,
 				State:  e.Placement.State.String(),
+				Owner:  ownerToJSON(e.Placement.Owner),
 			})
 		}
 		rs.Slots = append(rs.Slots, js)
