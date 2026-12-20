@@ -92,7 +92,7 @@ func appendWindowMemoryMenuItems(hMenu windows.Handle) {
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_LOG_FOLDER, "Open the log folder")
 }
 
-// configFolderPath is the absolute directory of the settings, rules and state files (the working directory, for now).
+// configFolderPath is the absolute directory of the settings, rules and state files (the config directory, see configdir.go).
 func configFolderPath() (string, error) {
 	abs, err := filepath.Abs(windowRulesFilePath)
 	if err != nil {
@@ -103,7 +103,7 @@ func configFolderPath() (string, error) {
 
 // logFolderPath is the absolute directory of the log file: of the open one, else of where it would be created.
 func logFolderPath() (string, error) {
-	name := selfName + "_debug.log"
+	name, _ := currentLogFilePath() // the warning, if any, was already reported when the log file was opened
 	if lf := logFile.Load(); lf != nil {
 		name = lf.Name()
 	}

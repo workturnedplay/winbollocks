@@ -25,6 +25,7 @@ on) only the placement given at registration is remembered, to change it the win
 - `windowmemory_scan.go`: scan engine (step 5).
 - `windowmemory_restore.go`: restore executor (step 6).
 - `windowmemory_sample.go`: sampling and recording (step 7).
+- `configdir.go`: config directory, log file location and the string settings (step 12).
 - Tests: `fakeSource` and `newTestManager` in `windowmemory_manager_test.go`; `newScanTestManager`, `slotRow`,
   `mustPass` in `windowmemory_scan_test.go`; helpers `mustSucceed`, `mustWriteFile`, `mustWriteState`,
   `appendToTestFile` in `windowmemory_files_test.go`. The manager's clock is `m.now` (inject it in tests).
@@ -178,6 +179,19 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    no test (it needs a visible owner window); the offset is relative to the owner's top-left, not its center. The
    `inMoveSizeLoop` failure for a classic console window is NOT UIPI (seen with everything elevated), cause unknown.
 
+12. Config and log location (`configdir.go`). `bootstrapConfigDir` is the first thing `main()` does: config dir = `-cfgdir` flag, else env
+   `winbollocks_cfg_dir`, else the exe's directory (`cwd` keyword; an unusable explicit value is skipped and reported, never fatal).
+   `settingsFilePath`, `windowRulesFilePath` and `windowStateFilePath` became vars (file names are the `*FileName` consts), set once by
+   `applyConfigDir` before any goroutine exists. The log file: env `winbollocks_log_file` (full path, or relative to the working
+   directory like run.bat treats it; the `filepath.Base` sanitizing is gone, a bad file name falls back to the default), else the new
+   persisted `logDir` setting (relative to the config dir), else the config dir. `logDir` is the first string setting
+   (`persistedStringSettings`, `atomicString`), read by `readPersistedDisableFileLoggingEarly` before `logWorker` starts and
+   re-applied by `loadSettings`; a changed value only applies after a restart. If the log dir can't be created the default path is used.
+   `readcfg.bat`'s whitelist was deliberately NOT extended: it aborts when a whitelisted variable is already set in the environment,
+   which would break the env input. No migration: config files found in the working directory but not in the config dir are only
+   reported (log + one tray notice). Not verified on real hardware: `-cfgdir` combined with runasadmin.bat (run.bat doesn't forward
+   arguments to the exe, so use the environment variable there), and a config dir on a network share.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -281,7 +295,9 @@ clamp to the owner's monitor if the flag is set; without an owner now, fall back
 `stateFileVersion` at 1 with optional fields (a downgrade then rewrite silently drops them) or bump it (any other
 version makes `loadState` quarantine the file)? Leaning to no bump.
 
-## Step 12: config and log location (separate later phase)
+## Step 12: config and log location: DONE (see Done, item 12)
+
+The original plan, kept as the reference for what was built:
 
 Config dir resolution: `-cfgdir` flag (hand-rolled like `-nolog`), then env `winbollocks_cfg_dir`, then the exe's
 directory ("cwd" keyword allowed). Log location: `winbollocks_log_file` may be a full path (relax the

@@ -53,10 +53,14 @@ var (
 	errWriterTimeout   = errors.New("the state writer didn't stop in time")
 )
 
-const (
-	windowRulesFilePath = selfName + "_windowrules.ini"
-	windowStateFilePath = selfName + "_windowstate.json"
+// windowRulesFilePath/windowStateFilePath are where the rules and the state files are: inside the config directory,
+// set once by applyConfigDir (see configdir.go) before anything reads them.
+var (
+	windowRulesFilePath = windowRulesFileName
+	windowStateFilePath = windowStateFileName
+)
 
+const (
 	// windowMemoryFilePerm is 0644 not 0600 for the same reason as the settings file's: winbollocks often runs
 	// elevated and the user should be able to read/edit these without becoming admin.
 	windowMemoryFilePerm os.FileMode = 0o644
@@ -199,7 +203,7 @@ func newWindowMemoryFiles(rulesPath, statePath string, writer wincoe.FileWriter)
 	return &windowMemoryFiles{rulesPath: rulesPath, statePath: statePath, writer: writer}, nil
 }
 
-// defaultWindowMemoryFiles puts both files next to the settings file (the process's working directory).
+// defaultWindowMemoryFiles puts both files next to the settings file (the config directory).
 func defaultWindowMemoryFiles() (*windowMemoryFiles, error) {
 	return newWindowMemoryFiles(windowRulesFilePath, windowStateFilePath, settingsFileWriter)
 }

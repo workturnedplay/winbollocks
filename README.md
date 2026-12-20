@@ -83,6 +83,22 @@ Right-clicking the `winbollocks` icon in the system tray provides a massive list
 
 ---
 
+### Where the files live
+
+The settings (`winbollocks_settings.ini`), the window rules (`winbollocks_windowrules.ini`) and the remembered window positions (`winbollocks_windowstate.json`) live in the **config directory**, which is, in this order of precedence:
+
+* the `-cfgdir DIR` (or `-cfgdir=DIR`) command-line flag,
+* the `winbollocks_cfg_dir` environment variable (not a `readcfg.env` key: `readcfg.bat` refuses variables that are already set),
+* the directory of the executable.
+
+`cwd` stands for the current working directory, any other relative value is relative to it. An unusable value is reported and ignored.
+
+The log file is, in this order: `winbollocks_log_file` (a `readcfg.env` key; a full path, or relative to the working directory), the `logDir` line of the settings file (relative to the config directory, only read at startup), else `winbollocks_debug.log` in the config directory.
+
+Older versions kept all of these in the working directory. If such files are found there and not in the config directory, winbollocks says so and does not use them: copy them over, or start with `-cfgdir cwd`.
+
+---
+
 ### Known Limitations
 
 **Interaction with elevated (Administrator) windows**

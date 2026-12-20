@@ -2950,7 +2950,9 @@ func atomicBoolSetting(name string, v *atomic.Bool) persistedSetting {
 // run.bat/runasadmin.bat already cd into before launching) rather than the
 // Windows registry: a file travels with the exe if the whole folder is
 // copied/moved elsewhere.
-const settingsFilePath = selfName + "_settings.ini"
+// (Now a var: applyConfigDir, see configdir.go, puts it inside the config directory -- by default the
+// executable's directory -- before anything reads it; windowRulesFilePath/windowStateFilePath likewise.)
+var settingsFilePath = settingsFileName
 
 // fileWriterLoggerPtr backs settingsFileWriter's liveLogger (see
 // wincoe.NewWin11SafeFileWriter). Populated by initWincoeLogging() at the
@@ -3090,6 +3092,13 @@ func saveSettings(reason string) {
 	for i := range persistedSettings {
 		fmt.Fprintf(&b, "%s = %t\n", persistedSettings[i].name, persistedSettings[i].valueToPersist())
 	}
+	for i := range persistedStringSettings {
+		s := &persistedStringSettings[i]
+		if s.comment != "" {
+			fmt.Fprintf(&b, "# %s\n", s.comment)
+		}
+		fmt.Fprintf(&b, "%s = %s\n", s.name, s.valueToPersist())
+	}
 
 	// #nosec G302 -- 0644 not 0600: winbollocks often runs elevated (see
 	// readcfg.env's identical reasoning for winbollocks_debug.log), and the
@@ -3156,7 +3165,7 @@ type settingsLoadResult struct {
 func loadSettings() settingsLoadResult {
 	var result settingsLoadResult
 
-	data, err := os.ReadFile(settingsFilePath) //nolint:gosec // G304: settingsFilePath is a fixed, hardcoded constant, never derived from user/network input
+	data, err := os.ReadFile(settingsFilePath) //nolint:gosec // G304: settingsFilePath is the config directory (from this process's own command line/environment) plus a fixed file name, never derived from network input
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return result // first run; reconcileSettingsFile creates the file from the defaults
@@ -3171,6 +3180,10 @@ func loadSettings() settingsLoadResult {
 	for i := range persistedSettings {
 		byName[persistedSettings[i].name] = &persistedSettings[i]
 	}
+	stringByName := make(map[string]*persistedStringSetting, len(persistedStringSettings))
+	for i := range persistedStringSettings {
+		stringByName[persistedStringSettings[i].name] = &persistedStringSettings[i]
+	}
 	valid := make(map[string]bool, len(persistedSettings))
 	unparsable := make(map[string]bool)
 
@@ -3184,6 +3197,20 @@ func loadSettings() settingsLoadResult {
 			continue
 		case settingsLineKeyValue:
 			// handled below
+		}
+
+		if strSetting, isString := stringByName[key]; isString {
+			if !validSettingString(val) {
+				unparsable[key] = true
+				logf("loadSettings: %q line %d: setting %q has an unusable value (control characters), skipping", settingsFilePath, lineNum+1, key)
+				continue
+			}
+			valid[key] = true
+			if prev := strSetting.v.Load(); prev != val {
+				strSetting.v.Store(val)
+				logf("loadSettings: %q line %d: setting %q is %q now (it was %q since startup); the log location is only read once at startup, so a changed value applies after a restart", settingsFilePath, lineNum+1, key, val, prev)
+			}
+			continue
 		}
 
 		setting, ok := byName[key]
@@ -3210,6 +3237,16 @@ func loadSettings() settingsLoadResult {
 
 	for i := range persistedSettings {
 		name := persistedSettings[i].name
+		switch {
+		case valid[name]:
+		case unparsable[name]:
+			result.invalid = append(result.invalid, name)
+		default:
+			result.missing = append(result.missing, name)
+		}
+	}
+	for i := range persistedStringSettings {
+		name := persistedStringSettings[i].name
 		switch {
 		case valid[name]:
 		case unparsable[name]:
@@ -3282,7 +3319,7 @@ func parseDisableFileLoggingCmdlineFlag() {
 }
 
 // readPersistedDisableFileLoggingEarly performs a minimal, standalone read
-// of just the "disableFileLogging" key from settingsFilePath, intended to
+// of just the "disableFileLogging" and "logDir" keys from settingsFilePath, intended to
 // run BEFORE logWorker starts and before initLogFile() is first reachable.
 //
 // This exists because the generic loadSettings() (which parses every
@@ -3309,29 +3346,39 @@ func parseDisableFileLoggingCmdlineFlag() {
 // Deliberately does not log anything itself (logging isn't up yet at the
 // point this must run) and defers entirely to the later loadSettings()
 // call for diagnostics and for applying every OTHER persisted setting --
-// this only ever touches disableFileLogging, and loadSettings() re-reads
+// this only ever touches disableFileLogging and logDir (the log location is
+// resolved from it, see currentLogFilePath), and loadSettings() re-reads
 // and re-applies the exact same key again shortly after, redundantly but
 // harmlessly.
 func readPersistedDisableFileLoggingEarly() {
-	if disableFileLoggingForcedByCmdline {
-		return // an explicit command-line flag always wins; nothing to read
-	}
-
-	data, err := os.ReadFile(settingsFilePath) //nolint:gosec // G304: settingsFilePath is a fixed, hardcoded constant, never derived from user/network input
+	data, err := os.ReadFile(settingsFilePath) //nolint:gosec // G304: settingsFilePath is the config directory (from this process's own command line/environment) plus a fixed file name, never derived from network input
 	if err != nil {
 		return // missing file (first run) or unreadable; leave default
 	}
 
 	const wantedKey = "disableFileLogging"
+	// an explicit command-line flag always wins over a persisted disableFileLogging; nothing to read for it then
+	wantNoLog, wantLogDir := !disableFileLoggingForcedByCmdline, true
 	for _, rawLine := range splitSettingsLines(data) {
 		key, val, kind := parseSettingsLine(rawLine)
-		if kind != settingsLineKeyValue || key != wantedKey {
+		if kind != settingsLineKeyValue {
 			continue
 		}
-		if parsed, parseErr := strconv.ParseBool(val); parseErr == nil {
-			disableFileLogging.Store(parsed)
+		switch {
+		case wantNoLog && key == wantedKey:
+			wantNoLog = false // found the key (whether or not it parsed); nothing more to do for it
+			if parsed, parseErr := strconv.ParseBool(val); parseErr == nil {
+				disableFileLogging.Store(parsed)
+			}
+		case wantLogDir && key == logDirSettingName:
+			wantLogDir = false // same for the log directory
+			if validSettingString(val) {
+				logDirSetting.Store(val)
+			}
 		}
-		return // found the key (whether or not it parsed); nothing more to do
+		if !wantNoLog && !wantLogDir {
+			return // found both keys; nothing more to do
+		}
 	}
 }
 
@@ -8440,24 +8487,22 @@ func init() {
 
 func initLogFile() {
 	logFileOnce.Do(func() {
-		// 1. Check if the batch script provided a log file path
-		logFilename := strings.TrimSpace(os.Getenv(selfName + "_log_file")) // aka "winbollocks_log_file" env. var. which depends on readcfg.env 's key value being this! and readcfg.bat reading it and run.bat the top caller thus using it(the env. var.!)
-		if logFilename == "" {
-			// Fallback just in case it's run directly without the .bat
-			logFilename = selfName + "_debug.log"
+		// 1. Resolve where the log file goes: the batch script's winbollocks_log_file, else the logDir setting, else the
+		// config directory; see resolveLogFilePath/currentLogFilePath in configdir.go (which also validates the file name).
+		safeFilename, logPathWarning := currentLogFilePath()
+		if logPathWarning != "" && canUseConsoleStderr {
+			fmt.Fprintf(os.Stderr, "!!! %s\n", logPathWarning) //nolint:errcheck // best-effort diagnostic; nothing else to do if stderr itself fails
 		}
-
-		// Extract only the base filename to strip out any potential traversal paths (like "../")
-		safeFilename := filepath.Base(logFilename)
-		if safeFilename == "" || safeFilename == "." || safeFilename == string(filepath.Separator) || wincoe.IsWindowsReservedFileName(safeFilename) {
-			// Fallback just in case it's run directly without the .bat
-			safeFilename = selfName + "_debug.log"
+		if mkdirErr := ensureLogDir(safeFilename); mkdirErr != nil {
+			fallbackFilename := defaultLogFilePath()
 			if canUseConsoleStderr {
-				fmt.Fprintf(os.Stderr, "!!! Bad log filename %q, using fallback: %v\n", logFilename, safeFilename) //nolint:errcheck // best-effort diagnostic; nothing else to do if stderr itself fails
+				fmt.Fprintf(os.Stderr, "!!! %v; using the default log file %q instead\n", mkdirErr, fallbackFilename) //nolint:errcheck // best-effort diagnostic; nothing else to do if stderr itself fails
 			}
+			safeFilename = fallbackFilename
 		}
 
 		// #nosec: G302 // we want 0644 not 0600 because winbollocks runs as admin usually and want user to can read the log without becoming admin to do so.
+		//nolint:gosec // G304,G703: the path comes from resolveLogFilePath, ie. this process's own environment/settings file, never from network input
 		f, err := os.OpenFile( // doneFIXME: G703: Path traversal via taint analysis (gosec)
 			// logFilename,
 			// Combine it with a guaranteed safe log directory if needed, or use the sanitized name
@@ -8486,7 +8531,7 @@ func initLogFile() {
 		// still nil) so the failure isn't completely silent when a console
 		// is available.
 		if canUseConsoleStderr {
-			fmt.Fprintf(os.Stderr, "!!! Failed to open log file %q: %v\n", logFilename, err) //nolint:errcheck // best-effort diagnostic; nothing else to do if stderr itself fails
+			fmt.Fprintf(os.Stderr, "!!! Failed to open log file %q: %v\n", safeFilename, err) //nolint:errcheck // best-effort diagnostic; nothing else to do if stderr itself fails
 		}
 	})
 }
@@ -9725,6 +9770,10 @@ func main() {
 	runtime.LockOSThread() // first! in main() not in init() ! That runtime.LockOSThread() call in main is there because of a specific Windows requirement: Hooks and Message Loops are thread-bound.
 	token := theILockedMainThreadToken{}
 
+	// Must be the very first thing: it decides where settingsFilePath/windowRulesFilePath/windowStateFilePath and the
+	// log file are, and nothing may read any of them before; see bootstrapConfigDir's own doc comment.
+	bootstrapConfigDir()
+
 	// Must run before any logf()/directLoggerf() call can possibly reach
 	// internalLogger's lazy initLogFile() fallback -- see
 	// parseDisableFileLoggingCmdlineFlag's own doc comment.
@@ -9920,6 +9969,8 @@ func runApplication(_token theILockedMainThreadToken) error { //XXX: must be cal
 	if err4 := initTray(); err4 != nil {
 		return fmt.Errorf("failed to init tray: %w", err4)
 	}
+
+	reportConfigDirStartup() // needs the tray (it may show a notification)
 
 	logRazerGlitchFixState("is enabled in " + settingsFilePath) // needs the tray (it may show a notification)
 
