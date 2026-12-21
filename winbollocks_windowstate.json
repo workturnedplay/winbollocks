@@ -23,10 +23,10 @@
           "layouts": [
             {
               "layout": "0,0,3840,2160@144",
-              "left": 535,
-              "top": 119,
-              "right": 2287,
-              "bottom": 1085,
+              "left": 47,
+              "top": 462,
+              "right": 2999,
+              "bottom": 1482,
               "state": "normal"
             }
           ]
