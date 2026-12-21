@@ -328,6 +328,7 @@ func (m *windowMemoryManager) staleReason(hwnd windows.Handle, cl *claimState) (
 // releaseStaleClaims drops the claims of windows that are gone or no longer match. The slots stay remembered.
 func (m *windowMemoryManager) releaseStaleClaims(problems *[]error) (released int) {
 	released = m.pruneDeadClaims()
+	m.pruneReleasedMarks()
 	if released > 0 {
 		logf("window position memory: %d window(s) holding a slot no longer exist; the remembered spots are kept", released)
 	}
@@ -345,6 +346,7 @@ func (m *windowMemoryManager) releaseStaleClaims(problems *[]error) (released in
 			continue
 		}
 		m.release(hwnd)
+		m.markReleased(hwnd, cl.owner.pid)
 		released++
 		logf("window position memory: HWND=0x%X gave up rule %q slot %d because %s; the remembered spot is kept", hwnd, cl.ref.RuleID, cl.ref.Slot, why)
 	}

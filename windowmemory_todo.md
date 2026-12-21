@@ -192,6 +192,14 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    reported (log + one tray notice). Not verified on real hardware: `-cfgdir` combined with runasadmin.bat (run.bat doesn't forward
    arguments to the exe, so use the environment variable there), and a config dir on a network share.
 
+13. Backlog cleanup. New sub-setting `windowMemoryRestoreRematched` (default on = the decided behaviour; menu id 42, persisted):
+   `releaseStaleClaims` marks a window that was released because it stopped matching (not one that died) with its process id
+   (`markReleased`, bounded, pruned of dead windows each scan); `claim` consumes the mark (`takeRematchMark`) and, with the option
+   off and the same pid, skips the restore (the sampler then seeds its baseline from where the window is). A handle now naming a
+   window of another process is a new window and is always restored. `getProcessNameFast` now uses `wincoe.ExePathFromPID` (no
+   more fixed MAX_PATH buffer; every failure reads `<failed>`). README now describes the feature, the rules file, the pattern
+   syntax and the settings rows.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -322,13 +330,8 @@ the config dir must be resolved before the early bootstrap read).
   exact per-layout entry winning once the user placed the window under the new layout. Open: which monitor to pick when
   the monitor count differs, how to scale sizes between different DPIs, minimum sizes, whether to scale at all when
   only the DPI changed (same pixel size).
-- Toggle: don't restore a window that re-matches after having been released in this run.
 - Scan cost: the log showed "slow scan: 6.8ms for 23 window(s)". The walk touches every top-level window including
   the hidden ones (hundreds of syscalls). Measure which part dominates; consider raising the 5ms slow-log threshold.
-- `getProcessNameFast` uses a fixed MAX_PATH buffer and returns `<not found>` for long exe paths: replace it with
-  `wincoe.ExePathFromPID`.
-- README: describe the gestures, the INI format and pattern syntax, limitations, new settings rows (it still says
-  the project is no longer actively developed).
 - `todo.txt` has an unverified DPI-crossing note for resize; the verification pass touches the same area.
 - Alternative for restoring min/max windows: `SetWindowPlacement` sets rect and state atomically but is
   synchronous (needs a ping, no wincoe wrapper). Not chosen; revisit if `ShowWindowAsync` + `SetWindowPos` is flaky.

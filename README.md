@@ -9,7 +9,7 @@ It is designed to replicate common X11 / Wayland window-manager behaviors on Win
 
 It was built with the help of AI (chatgpt 5.2 and 5.1Mini, Grok 4 and 4.1, Gemini 3 and 3.1 Pro), non-agentic via website/chat only.
 It works right now as stated below, but the code is a mess (for now) on purpose.
-It's not actively developed anymore (I'm switching to Linux which already has these).
+It's hardly developed anymore (I'm switching to Linux which already has these), the main thing added lately is the window position memory described below.
 
 ---
 
@@ -59,6 +59,18 @@ The following behaviors are implemented:
 * Automatically detects if a Win-key gesture was "missed" because a higher-integrity (elevated) window temporarily blinded the hooks.
 * It recovers the drag or resize action on the next mouse move once focus returns to a normal window.
 
+**7. Window position memory (register a window, it is put back where it was)**
+
+* Hold **Win + LMB** on a window and start dragging it, then press **RMB** while still dragging: that window is *registered*. Its position, size and maximized/minimized state are then remembered (per monitor layout) and put back whenever a matching window appears, also after a restart. The same chord on a registered window un-registers it. A notice (green registered, light blue un-registered, amber failure) says what happened.
+* A window is recognized by a **rule**: the program's exe name, the window class and a title pattern. Registering creates a rule matching exactly that title (`auto = true`); edit `winbollocks_windowrules.ini` to widen it, eg. `title = * - Notepad`. The file is re-read whenever it changes, a broken section is ignored (and reported) while the others keep working.
+* Title patterns match the **whole** title, case-insensitively: `*` is any characters, `?` exactly one, `\` makes the next of `\ * ? ^ $` literal (`\n \r \t \uXXXX` are also understood), a `^` at the start and a `$` at the end are allowed and change nothing. So `Notepad` matches only a window titled exactly that, `*Notepad*` any title containing it.
+* Identical windows (two Notepads) get a slot each (up to 16 per rule), so each comes back where it was.
+* Dialogs (windows with an owner) also remember where they sat relative to their owner, so they come up at the same place relative to it wherever the owner is; the absolute position is the fallback.
+* A remembered place that is no longer reachable (monitor unplugged...) is fitted onto the current monitors, and a notice says so. Fullscreen windows and winbollocks' own windows are never touched.
+* Monitor/DPI changes, resuming from sleep, locking and remote sessions pause the feature for a moment (the system shoves windows around then, which must not be remembered) and then put the windows back in line.
+* Problems (eg. an elevated window that can't be moved without Administrator rights) are logged and announced in one batched systray notice.
+* The remembered positions are in `winbollocks_windowstate.json`, written crash-safely.
+
 ---
 
 ### System Tray Configuration
@@ -79,6 +91,14 @@ Right-clicking the `winbollocks` icon in the system tray provides a massive list
 | **Missed Gesture Recovery** | Arms the recovery system to catch gestures lost to Admin windows. |
 | **Razer glitch detection** | Watches the media keys for the Razer keyboard glitch's signature and logs it when detected. |
 | **Razer glitch reset** | (Needs the detection option on.) Also resets the keyboard when the glitch is detected (also again if it comes back); the reset needs Administrator rights. Off = only log it. |
+| **Window position memory** | Master switch of the feature above; off stops it right away (the sub-options below are greyed out). |
+| **Restore a remembered maximized state** | On by default; off = such a window is restored as a normal one. |
+| **Restore a remembered minimized state** | Off by default (re-minimizing windows at startup would hide them). |
+| **Remember identical windows separately** | On by default; off = a rule remembers one window only. |
+| **Remember where you move/resize registered windows** | On by default; off = only the place a window had when registered is remembered (un-register and register again to change it). |
+| **Also restore windows already open at startup** | Off by default; off = windows open when winbollocks starts (or the feature is switched on) are left where they are. |
+| **Also restore a window that matches its rule again** | On by default; off = a window whose title changed away from its rule and back is left where it is (a window that appears new is always restored). |
+| **Open the config / log folder** | Opens the folder of the settings, rules and state files / of the log file in Explorer. |
 | **Diagnostic Input State** | A read-only menu item showing exactly what modifier keys the app currently thinks are held down. |
 
 ---

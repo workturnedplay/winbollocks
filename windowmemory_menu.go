@@ -44,6 +44,7 @@ const (
 const (
 	MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES     = 40
 	MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP = 41
+	MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED  = 42
 )
 
 // menuEscape makes s safe as a menu item's text: '&' would otherwise turn the next character into a mnemonic.
@@ -87,6 +88,9 @@ func appendWindowMemoryMenuItems(hMenu windows.Handle) {
 	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP,
 		"Window memory: also put the windows that are already open when winbollocks starts (or this feature is switched on) back at their remembered place (off = they are left where they are)",
 		windowMemoryRestoreAtStartup.Load(), off)
+	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED,
+		"Window memory: also put a window back at its remembered place when it matches its rule again after its title changed away and back (off = it is left where it is; a window that appears new is always restored)",
+		windowMemoryRestoreRematched.Load(), off)
 	appendMenuChecked(hMenu, wincoe.MF_STRING|wincoe.MF_GRAYED|wincoe.MF_DISABLED, MENU_WINDOW_MEMORY_STATUS, menuEscape(windowMemoryStatusText()))
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_CONFIG_FOLDER, "Open the config folder (settings, window rules and remembered positions)")
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_LOG_FOLDER, "Open the log folder")
@@ -162,6 +166,8 @@ func handleWindowMemoryMenuCommand(cmd uint32) {
 		toggleAndPersist(&windowMemoryRememberMoves)
 	case MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP:
 		toggleAndPersist(&windowMemoryRestoreAtStartup)
+	case MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED:
+		toggleAndPersist(&windowMemoryRestoreRematched)
 	case MENU_OPEN_CONFIG_FOLDER:
 		openFolderAsync("config", configFolderPath)
 	case MENU_OPEN_LOG_FOLDER:

@@ -3031,6 +3031,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("windowMemoryTrackDuplicates", &windowMemoryTrackDuplicates),
 	atomicBoolSetting("windowMemoryRememberMoves", &windowMemoryRememberMoves),
 	atomicBoolSetting("windowMemoryRestoreAtStartup", &windowMemoryRestoreAtStartup),
+	atomicBoolSetting("windowMemoryRestoreRematched", &windowMemoryRestoreRematched),
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
@@ -8137,6 +8138,7 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 
 			case MENU_TOGGLE_WINDOW_MEMORY, MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED, MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED,
 				MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES, MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP,
+				MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED,
 				MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
 				handleWindowMemoryMenuCommand(cmd)
 
@@ -9259,6 +9261,7 @@ func init() {
 
 	windowMemoryRememberMoves.Store(true)     // default on; off = only the placement a window had when it was registered is remembered
 	windowMemoryRestoreAtStartup.Store(false) // default off; the windows already open when the feature starts are left where they are
+	windowMemoryRestoreRematched.Store(true)  // default on; a window that matches its rule again after its title changed away and back is restored like any other
 	disableFileLogging.Store(false)           // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 
 	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
@@ -10877,26 +10880,14 @@ func panic2(msg string) {
 }
 
 func getProcessNameFast(pid uint32) string {
-	// PROCESS_QUERY_LIMITED_INFORMATION is very fast and doesn't require a snapshot
-	hProc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	// wincoe.ExePathFromPID uses PROCESS_QUERY_LIMITED_INFORMATION + QueryFullProcessImageName, which is very fast and
+	// doesn't require a snapshot, and unlike the fixed MAX_PATH buffer this used to have, it grows its buffer for long paths.
+	fullPath, err := wincoe.ExePathFromPID(pid)
 	if err != nil {
 		return "<failed>"
 	}
-	//defer windows.CloseHandle(hProc)
-	// defer closeHandleLogged(hProc, "getProcessNameFast:OpenProcess hProc")
-	defer closeHandleLogged(&hProc, "getProcessNameFast:OpenProcess hProc")
-
-	buf := make([]uint16, windows.MAX_PATH)
-	// #nosec G115 -- safe: buffer length is a small constant aka windows.MAX_PATH aka 260 which is well within uint32 bounds
-	size := uint32(len(buf))
-	// QueryFullProcessImageName is significantly faster than Toolhelp snapshots
-	err = windows.QueryFullProcessImageName(hProc, 0, &buf[0], &size)
-	if err != nil {
-		return "<not found>"
-	}
 
 	// Just return the base name (regedit.exe)
-	fullPath := windows.UTF16ToString(buf[:size])
 	return filepath.Base(fullPath)
 }
 

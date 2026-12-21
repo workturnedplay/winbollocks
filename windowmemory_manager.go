@@ -72,6 +72,13 @@ var windowMemoryRememberMoves atomic.Bool
 // default off, see init() in main.go.
 var windowMemoryRestoreAtStartup atomic.Bool
 
+// windowMemoryRestoreRematched is the sub-setting for a window that was released in this run because it stopped matching
+// its rule (eg. its title changed away) and now matches it again: on, it is put back at its remembered place like any
+// window that is claimed; off, it is claimed but left where it is (the sampler then seeds its baseline from there). A
+// window whose handle now belongs to another process is a new window and always restored. Persisted like every other
+// systray toggle (see persistedSettings), default on (the decided behaviour), see init() in main.go.
+var windowMemoryRestoreRematched atomic.Bool
+
 // rulesReloadRetryInterval is how long, after the rules file couldn't be (re)loaded, to wait before trying again
 // even if the file didn't change (a transient lock by an antivirus or indexer), and the minimum gap between
 // failure reports.
@@ -124,6 +131,14 @@ type windowMemoryManager struct {
 	// points it at windowMemoryRestoreAtStartup, tests at their own.
 	restoreAtStartup *atomic.Bool
 
+	// restoreRematched says whether a window that matches its rule again after having been released in this run is
+	// restored: the live instance points it at windowMemoryRestoreRematched, tests at their own.
+	restoreRematched *atomic.Bool
+
+	// released remembers, per window handle, the PID of the process of the window that gave up its claim because it stopped
+	// matching its rule (not because it died); see markReleased/takeRematchMark.
+	released map[windows.Handle]uint32
+
 	// Layout change handling, see windowmemory_layout.go.
 	layoutQuietUntil     time.Time // the monitors are being changed until then (zero: no quiet period)
 	layoutResettle       bool      // a change happened: the claimed windows are put back in line once the quiet period is over
@@ -156,6 +171,8 @@ func newWindowMemoryManager(files *windowMemoryFiles, writer *windowStateWriter,
 		trackDuplicates:  &windowMemoryTrackDuplicates,
 		rememberMoves:    &windowMemoryRememberMoves,
 		restoreAtStartup: &windowMemoryRestoreAtStartup,
+		restoreRematched: &windowMemoryRestoreRematched,
+		released:         make(map[windows.Handle]uint32),
 	}, nil
 }
 
@@ -307,7 +324,12 @@ func (m *windowMemoryManager) claim(hwnd windows.Handle, ref slotRef, owner clai
 			return fmt.Errorf("claim: rule %q slot %d is held by HWND=0x%X: %w", ref.RuleID, ref.Slot, other, errSlotAlreadyClaimed)
 		}
 	}
-	m.claims[hwnd] = &claimState{ref: ref, owner: owner, restore: m.newPendingRestore()}
+	cl := &claimState{ref: ref, owner: owner, restore: m.newPendingRestore()}
+	if m.takeRematchMark(hwnd, owner.pid) && !m.restoreRematched.Load() {
+		cl.restore = nil // see windowMemoryRestoreRematched: it stays where it is, the sampler seeds its baseline from there
+		logf("window position memory: HWND=0x%X matches rule %q again after having been released in this run; leaving it where it is (restoring rematched windows is off in the systray)", hwnd, ref.RuleID)
+	}
+	m.claims[hwnd] = cl
 	return nil
 }
 
@@ -316,6 +338,40 @@ func (m *windowMemoryManager) release(hwnd windows.Handle) bool {
 	_, held := m.claims[hwnd]
 	delete(m.claims, hwnd)
 	return held
+}
+
+// maxReleasedMarks bounds m.released (dead windows are pruned on every scan, so this only matters for a pathological number of windows).
+const maxReleasedMarks = 1024
+
+// markReleased remembers that the window hwnd of process pid gave up its claim because it stopped matching its rule.
+func (m *windowMemoryManager) markReleased(hwnd windows.Handle, pid uint32) {
+	if m.released == nil {
+		m.released = make(map[windows.Handle]uint32)
+	}
+	if _, known := m.released[hwnd]; !known && len(m.released) >= maxReleasedMarks {
+		return // not remembered: such a window is simply restored when it matches again, the safe default
+	}
+	m.released[hwnd] = pid
+}
+
+// takeRematchMark forgets the mark of hwnd and reports whether it was one of a window of the very same process, ie.
+// whether this claim is a rematch (a reused handle of another process is a new window).
+func (m *windowMemoryManager) takeRematchMark(hwnd windows.Handle, pid uint32) bool {
+	releasedPID, ok := m.released[hwnd]
+	if !ok {
+		return false
+	}
+	delete(m.released, hwnd)
+	return releasedPID == pid
+}
+
+// pruneReleasedMarks forgets the marks of windows that no longer exist (their handles may be reused).
+func (m *windowMemoryManager) pruneReleasedMarks() {
+	for hwnd := range m.released {
+		if !m.src.isAlive(hwnd) {
+			delete(m.released, hwnd)
+		}
+	}
 }
 
 // claimedSlotsOf returns which slots of rule ruleID are held by a live window.

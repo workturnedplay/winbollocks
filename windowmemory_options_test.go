@@ -6,7 +6,90 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestRematchedWindowIsRestoredOnlyIfAsked(t *testing.T) {
+	for _, restoreRematched := range []bool{true, false} {
+		src := newFakeSource()
+		win := src.add(1, notepadWindow(snapAt(500, 400, 900, 700)))
+		m, clock := newRestoreTestManager(t, src, slotRow(t, 1)...)
+		m.restoreRematched = new(atomic.Bool)
+		m.restoreRematched.Store(restoreRematched)
+
+		mustPass(t, m.scan)
+		if m.claims[1] == nil || m.claims[1].restore == nil {
+			t.Fatalf("restoreRematched=%v: a first claim is always restored: %+v", restoreRematched, m.claims[1])
+		}
+		settleRestore(t, m, clock)
+		win.snap.Rect = testRect(500, 400, 550, 450) // the user moved it away
+
+		win.class = "Other" // it stops matching its rule...
+		mustPass(t, m.scan)
+		if len(m.claims) != 0 {
+			t.Fatalf("restoreRematched=%v: it must have been released: %+v", restoreRematched, m.claims)
+		}
+		win.class = "Notepad" // ...and matches again
+		mustPass(t, m.scan)
+		cl := m.claims[1]
+		if cl == nil {
+			t.Fatalf("restoreRematched=%v: it must be claimed again", restoreRematched)
+		}
+		if got := cl.restore != nil; got != restoreRematched {
+			t.Errorf("restoreRematched=%v: restore pending = %v", restoreRematched, got)
+		}
+		if _, still := m.released[1]; still {
+			t.Errorf("restoreRematched=%v: the mark must be consumed by the claim", restoreRematched)
+		}
+	}
+}
+
+func TestReusedHandleIsNotARematch(t *testing.T) {
+	src := newFakeSource()
+	win := src.add(1, notepadWindow(snapAt(500, 400, 900, 700)))
+	win.pid = 7
+	m, _ := newRestoreTestManager(t, src, slotRow(t, 1)...)
+	m.restoreRematched = new(atomic.Bool) // off
+
+	mustPass(t, m.scan)
+	win.class = "Other"
+	mustPass(t, m.scan)
+	if len(m.claims) != 0 {
+		t.Fatalf("it must have been released: %+v", m.claims)
+	}
+	win.pid, win.class = 99, "Notepad" // the handle now names a window of another process
+	mustPass(t, m.scan)
+	if cl := m.claims[1]; cl == nil || cl.restore == nil {
+		t.Errorf("a window of another process is a new window and is restored: %+v", m.claims[1])
+	}
+}
+
+func TestReleasedMarksArePrunedAndBounded(t *testing.T) {
+	src := newFakeSource()
+	win := src.add(1, notepadWindow(snapAt(0, 0, 50, 50)))
+	m, _ := newRestoreTestManager(t, src, slotRow(t, 1)...)
+
+	m.markReleased(1, 5)
+	win.dead = true
+	m.pruneReleasedMarks()
+	if len(m.released) != 0 {
+		t.Errorf("the mark of a dead window must go: %+v", m.released)
+	}
+	for h := windows.Handle(1); h <= maxReleasedMarks+10; h++ {
+		m.markReleased(h, 1)
+	}
+	if len(m.released) != maxReleasedMarks {
+		t.Errorf("marks must be capped: %d", len(m.released))
+	}
+	m.markReleased(1, 2) // an already known handle can still be updated at the cap
+	if m.released[1] != 2 {
+		t.Errorf("update at the cap: %d", m.released[1])
+	}
+	if !m.takeRematchMark(1, 2) || m.takeRematchMark(1, 2) {
+		t.Error("a mark is taken exactly once, and only by the same pid")
+	}
+}
 
 func TestRememberMovesOffRecordsNothingAfterTheRegistration(t *testing.T) {
 	src := newFakeSource()
