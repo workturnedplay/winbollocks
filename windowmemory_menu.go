@@ -27,24 +27,15 @@ import (
 	"github.com/workturnedplay/wincoe"
 )
 
-// Window position memory, part 12: the SYSTRAY MENU items. main.go's menu ids end at 32, these start at 33.
+// Window position memory, part 12: the SYSTRAY MENU items (what's left in the menu of it: its settings are in the
+// settings window, see settings_window.go). main.go's menu ids are 1, 2 and 19, these are 37-39.
 const (
-	MENU_TOGGLE_WINDOW_MEMORY            = 33
-	MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED  = 34
-	MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED  = 35
-	MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES = 36
-	MENU_WINDOW_MEMORY_STATUS            = 37
-	MENU_OPEN_CONFIG_FOLDER              = 38
-	MENU_OPEN_LOG_FOLDER                 = 39
+	MENU_WINDOW_MEMORY_STATUS = 37
+	MENU_OPEN_CONFIG_FOLDER   = 38
+	MENU_OPEN_LOG_FOLDER      = 39
 
 	// windowMemoryStatusProblemMaxRunes bounds the last problem shown in the status line.
 	windowMemoryStatusProblemMaxRunes = 120
-)
-
-const (
-	MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES     = 40
-	MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP = 41
-	MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED  = 42
 )
 
 // menuEscape makes s safe as a menu item's text: '&' would otherwise turn the next character into a mnemonic.
@@ -69,28 +60,6 @@ func windowMemoryStatusText() string {
 
 // appendWindowMemoryMenuItems adds the feature's items to the systray menu being built.
 func appendWindowMemoryMenuItems(hMenu windows.Handle) {
-	off := !windowMemoryEnabled.Load()
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY,
-		"Remember the position, size and maximized/minimized state of the windows you registered (winkey+LMB drag, then RMB) and put them back when they appear (off = stops it right away)",
-		windowMemoryEnabled.Load(), false)
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED,
-		"Window memory: restore a remembered maximized state (off = such a window is restored as a normal one)",
-		windowMemoryTrackMaximized.Load(), off)
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED,
-		"Window memory: restore a remembered minimized state (off by default: re-minimizing windows at startup would hide them)",
-		windowMemoryTrackMinimized.Load(), off)
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES,
-		"Window memory: remember identical windows (eg. two Notepads) separately, one spot each (off = a rule remembers one window only)",
-		windowMemoryTrackDuplicates.Load(), off)
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES,
-		"Window memory: remember where you move/resize registered windows (off = only the place they had when registered is remembered and restored whenever they appear; to remember a new place, un-register and register the window again)",
-		windowMemoryRememberMoves.Load(), off)
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP,
-		"Window memory: also put the windows that are already open when winbollocks starts (or this feature is switched on) back at their remembered place (off = they are left where they are)",
-		windowMemoryRestoreAtStartup.Load(), off)
-	appendToggleMenuItem(hMenu, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED,
-		"Window memory: also put a window back at its remembered place when it matches its rule again after its title changed away and back (off = it is left where it is; a window that appears new is always restored)",
-		windowMemoryRestoreRematched.Load(), off)
 	appendMenuChecked(hMenu, wincoe.MF_STRING|wincoe.MF_GRAYED|wincoe.MF_DISABLED, MENU_WINDOW_MEMORY_STATUS, menuEscape(windowMemoryStatusText()))
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_CONFIG_FOLDER, "Open the config folder (settings, window rules and remembered positions)")
 	appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_OPEN_LOG_FOLDER, "Open the log folder")
@@ -153,21 +122,6 @@ func applyWindowMemoryEnabled() {
 // handleWindowMemoryMenuCommand runs the systray command cmd (one of the ids above). Main thread only.
 func handleWindowMemoryMenuCommand(cmd uint32) {
 	switch cmd {
-	case MENU_TOGGLE_WINDOW_MEMORY:
-		toggleAndPersist(&windowMemoryEnabled)
-		applyWindowMemoryEnabled()
-	case MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED:
-		toggleAndPersist(&windowMemoryTrackMaximized)
-	case MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED:
-		toggleAndPersist(&windowMemoryTrackMinimized)
-	case MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES:
-		toggleAndPersist(&windowMemoryTrackDuplicates)
-	case MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES:
-		toggleAndPersist(&windowMemoryRememberMoves)
-	case MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP:
-		toggleAndPersist(&windowMemoryRestoreAtStartup)
-	case MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED:
-		toggleAndPersist(&windowMemoryRestoreRematched)
 	case MENU_OPEN_CONFIG_FOLDER:
 		openFolderAsync("config", configFolderPath)
 	case MENU_OPEN_LOG_FOLDER:

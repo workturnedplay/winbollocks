@@ -99,25 +99,71 @@ func measureNoticeText(text string, maxInnerWidth int32) (int32, int32, error) {
 	if overlayHwnd == 0 {
 		return 0, 0, fmt.Errorf("measureNoticeText: %w", errNoOverlayWindow)
 	}
+	w, h, err := measureTextExtent(overlayHwnd, 0, text, maxInnerWidth, noticeDrawTextFlags)
+	if err != nil {
+		return 0, 0, fmt.Errorf("measureNoticeText: %w", err)
+	}
+	return w, h, nil
+}
+
+// measureTextExtent returns the size text needs when laid out with DrawText flags into at most maxWidth pixels,
+// measured with a DC of hwnd and with font selected into it (0: the DC's own font). Empty text measures 0x0.
+func measureTextExtent(hwnd, font windows.Handle, text string, maxWidth int32, flags uint32) (width, height int32, err error) {
+	if text == "" {
+		return 0, 0, nil // DrawText reports a height of 0 for it, which the call's failure check would mistake for a failure
+	}
 	textPtr, convErr := windows.UTF16PtrFromString(text)
 	if convErr != nil {
-		return 0, 0, fmt.Errorf("measureNoticeText: converting the text to UTF-16: %w", convErr)
+		return 0, 0, fmt.Errorf("measureTextExtent: converting the text to UTF-16: %w", convErr)
 	}
-	hdc, getRes := wincoe.GetDC(overlayHwnd)
+	hdc, getRes := wincoe.GetDC(hwnd)
 	if getRes.Failed() {
-		return 0, 0, fmt.Errorf("measureNoticeText: GetDC(overlayHwnd=0x%X) failed: %w", overlayHwnd, getRes.Err)
+		return 0, 0, fmt.Errorf("measureTextExtent: GetDC(HWND=0x%X) failed: %w", hwnd, getRes.Err)
 	}
 	defer func() {
-		if !wincoe.ReleaseDC(overlayHwnd, hdc) {
-			logf("measureNoticeText: ReleaseDC(0x%X, 0x%X) reported that the DC wasn't released", overlayHwnd, hdc)
+		if !wincoe.ReleaseDC(hwnd, hdc) {
+			logf("measureTextExtent: ReleaseDC(0x%X, 0x%X) reported that the DC wasn't released", hwnd, hdc)
 		}
 	}()
 
-	rect := wincoe.RECT{Right: maxInnerWidth}
-	if drawRes := wincoe.DrawText(hdc, textPtr, wincoe.DrawTextLengthNullTerminated, &rect, noticeDrawTextFlags|wincoe.DT_CALCRECT); drawRes.Failed() {
-		return 0, 0, fmt.Errorf("measureNoticeText: DrawText(DT_CALCRECT) failed: %w", drawRes.Err)
+	rect := wincoe.RECT{Right: maxWidth}
+	err = withSelectedFont(hdc, font, func() error {
+		if drawRes := wincoe.DrawText(hdc, textPtr, wincoe.DrawTextLengthNullTerminated, &rect, flags|wincoe.DT_CALCRECT); drawRes.Failed() {
+			return fmt.Errorf("DrawText(DT_CALCRECT) failed: %w", drawRes.Err)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("measureTextExtent: %w", err)
 	}
 	return rect.Right - rect.Left, rect.Bottom - rect.Top, nil
+}
+
+// withSelectedFont runs fn with font selected into hdc (0: the DC's font is left alone) and selects the previous
+// font back afterwards, even if fn fails.
+func withSelectedFont(hdc, font windows.Handle, fn func() error) (err error) {
+	if font != 0 {
+		old, res := wincoe.SelectObject(hdc, font)
+		if res.Failed() {
+			return fmt.Errorf("withSelectedFont: SelectObject(font 0x%X) failed: %w", font, res.Err)
+		}
+		defer func() {
+			if _, restoreRes := wincoe.SelectObject(hdc, old); restoreRes.Failed() {
+				err = errors.Join(err, fmt.Errorf("withSelectedFont: selecting the previous font 0x%X back failed: %w", old, restoreRes.Err))
+			}
+		}()
+	}
+	if fnErr := fn(); fnErr != nil {
+		return fmt.Errorf("withSelectedFont: %w", fnErr)
+	}
+	return nil
+}
+
+// unregisterWindowClass unregisters one of our window classes; a failure is only logged (who names the caller).
+func unregisterWindowClass(who, className string) {
+	if res := wincoe.UnregisterClassW(mustUTF16(className), selfHInstance); res.Failed() {
+		logf("%s: UnregisterClassW failed for the class %s, res: %v", who, className, res)
+	}
 }
 
 // estimateNoticeTextSize is the fallback when measuring fails: a rough size from the character count.

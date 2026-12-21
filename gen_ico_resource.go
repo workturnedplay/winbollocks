@@ -58,6 +58,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 4b. Embed a manifest: common controls v6 (themed checkboxes/buttons of the settings window), Windows 10+
+	// compatibility, per-monitor v2 DPI awareness (InitDPIAwareness copes with it being set already) and no elevation request.
+	rs.SetManifest(winres.AppManifest{
+		Identity: winres.AssemblyIdentity{
+			Name:    "workturnedplay.winbollocks",
+			Version: [4]uint16{1, 0, 0, 0},
+		},
+		Description:    "winbollocks",
+		Compatibility:  winres.Win10AndAbove,
+		ExecutionLevel: winres.AsInvoker,
+		DPIAwareness:   winres.DPIPerMonitorV2,
+		UIAccess:       false,
+		Dependencies:   []winres.Dependency{winres.WindowsCommonControls6},
+	})
+
 	// 5. Write out the COFF object file for x64 Windows
 	const sysoName = "rsrc_windows_amd64.syso"
 	sysoFile, err := os.Create(sysoName)

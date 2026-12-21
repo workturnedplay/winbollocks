@@ -399,7 +399,7 @@ func visibleForeignWindowsBelow(hwnd windows.Handle, limit int) ([]windows.Handl
 		if !wincoe.IsWindowVisible(next) {
 			continue
 		}
-		if isOwnWindow(next) || isDesktopHostWindow(next) || isInZOrderGroup(next, groupRoot) || !isWindowReallyOnScreen(next) {
+		if isInternalOwnWindow(next) || isDesktopHostWindow(next) || isInZOrderGroup(next, groupRoot) || !isWindowReallyOnScreen(next) {
 			continue
 		}
 		found = append(found, next)

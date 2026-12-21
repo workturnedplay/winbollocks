@@ -200,6 +200,21 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    more fixed MAX_PATH buffer; every failure reads `<failed>`). README now describes the feature, the rules file, the pattern
    syntax and the settings rows.
 
+14. Settings window (`settings_window.go`, wincoe `window_controls.go`). Every boolean in `persistedSettings` moved out of the
+   tray menu into a resizable window (checkboxes in titled group frames drawn by the canvas, text word-wrapped by measuring with
+   `DrawText(DT_CALCRECT)`, an always-visible vertical scrollbar, wheel and keyboard scrolling, Tab navigation via
+   `IsDialogMessage` in the main thread's message loop only). Apply/Cancel/Defaults as asked: Cancel reverts to the values
+   from when the window was opened and closes, closing with unapplied changes asks (No/Cancel keep it open), Esc counts as
+   closing. `persistedSetting` got `def` (the built-in default, also what `init()` applies now, via `applySettingDefaults`),
+   so there is one place for the defaults. `applySettingValues` is the one place that changes settings from the UI: one
+   `saveSettings` per Apply, and `runSettingSideEffects` (drag-rate reset, Razer log line, live start/stop of the window memory).
+   The window is the one window of ours that is NOT `isInternalOwnWindow`: gestures work on it, it counts for z-order
+   verification/refocus and the window position memory can register it (rule: `winbollocks.exe` / `winbollocksSettingsClass` /
+   `winbollocks settings`; our WinEvent hook skips our own process, so `noteWindowShown` and `noteWindowMoveSizeEnded` are called
+   by hand). The tray menu now has only Settings..., the memory status line, the two folders, the held keys and Exit. Needs the
+   common-controls manifest from `gen_ico_resource.go` (`regen_syso.bat`) to look themed. Not verified on real hardware: DPI change
+   between monitors while it is open, a very small work area, and the window position memory restoring it.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:
@@ -319,7 +334,6 @@ the config dir must be resolved before the early bootstrap read).
 
 ## Backlog and pins
 
-- Settings window instead of the ever longer tray menu (it won't fit small screens).
 - Restore relative to the monitor layout: when the layout (resolution, DPI, arrangement) differs from the one a position
   was last saved under and the slot has no entry for the current layout, `restoreTargetFor` takes the most recent entry
   of another layout and only clamps it onto the monitors (`fitRectToMonitors`), so the window keeps its absolute pixels.

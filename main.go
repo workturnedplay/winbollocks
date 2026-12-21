@@ -269,39 +269,13 @@ const (
 	refusalOverlayTimerID = 3
 	refusalOverlayMs      = 1500
 )
+
+// Menu ids. The settings themselves are in the settings window (see settings_window.go);
+// windowmemory_menu.go has more ids.
 const (
-	MENU_EXIT                                      = 1
-	MENU_USE_LMB_TO_FOCUS_AS_FALLBACK              = 2
-	MENU_ACTIVATE_MOVE                             = 3
-	MENU_RATELIMIT_MOVES                           = 4
-	MENU_LOG_RATE_OF_MOVES                         = 5
-	MENU_TOGGLE_ASYNC_RESIZE                       = 6
-	MENU_TOGGLE_REQUIRE_WINDOWN                    = 7
-	MENU_TOGGLE_COALESCE_EVENTS                    = 8
-	MENU_TOGGLE_IMMEDIATE_OVERLAY_REPAINT          = 9
-	MENU_TOGGLE_MISSED_GESTURE_RECOVERY            = 10
-	MENU_TOGGLE_INJECT_BUTTON_UP_ON_RECOVERY       = 11
-	MENU_TOGGLE_BRING_TO_FRONT_ON_DRAG             = 12
-	MENU_TOGGLE_BYPASS_GESTURES_WHEN_FULLSCREEN    = 13
-	MENU_TOGGLE_USE_THREADATTACHINPUT_FOR_FOCUS    = 14
-	MENU_TOGGLE_ACTIVATE_RESIZE                    = 15
-	MENU_TOGGLE_BRING_TO_FRONT_ON_RESIZE           = 16
-	MENU_TOGGLE_BRING_TO_FRONT_ON_BACKGROUND_CLICK = 17
-	MENU_TOGGLE_UNFOCUS_SENT_TO_BACK               = 18
-	MENU_SHOW_INPUT_STATE                          = 19
-	MENU_TOGGLE_SHIFT_MIRROR_RESIZE                = 20
-	MENU_TOGGLE_RADIAL_CENTER_RESIZE               = 21
-	MENU_TOGGLE_SHIFT_HELD_BEFORE_RESIZE           = 22
-	MENU_TOGGLE_VIRTUALIZATION_DETECTION           = 23
-	MENU_TOGGLE_SNAP_TO_EDGES                      = 24
-	MENU_TOGGLE_DISABLE_FILE_LOGGING               = 25
-	MENU_TOGGLE_MINIMIZE_WHEN_CANT_SEND_TO_BACK    = 26
-	MENU_TOGGLE_SYNC_MOVE                          = 27
-	MENU_TOGGLE_ASYNC_FLOW_CONTROL                 = 28
-	MENU_TOGGLE_PAINT_GATE                         = 29
-	MENU_TOGGLE_RAZER_GLITCH_DETECT                = 30
-	MENU_TOGGLE_RAZER_GLITCH_RESET                 = 31
-	MENU_TOGGLE_ZORDER_GESTURES_ON_FULLSCREEN      = 32
+	MENU_EXIT             = 1
+	MENU_SETTINGS         = 2
+	MENU_SHOW_INPUT_STATE = 19
 )
 
 const (
@@ -782,7 +756,7 @@ var reconciliationFireCount atomic.Uint64
 
 // missedGestureRecoveryEnabled gates the missed-gesture recovery feature
 // (see foregroundWasHigherIntegrity / checkForMissedGestureOnNextMove).
-// Defaults to true; toggleable via systray.
+// Defaults to true unless elevated (see persistedSettings); toggleable via systray.
 var missedGestureRecoveryEnabled atomic.Bool
 
 // injectButtonUpOnMissedGestureRecovery gates whether starting a
@@ -946,7 +920,7 @@ var allowShiftHeldBeforeResizeGesture atomic.Bool
 // virtualizationDetectionEnabled gates whether isVirtualized/
 // virtualizationEvidence (see detectVirtualization, computed unconditionally
 // once at startup regardless of this toggle) are allowed to influence
-// shiftMirrorResizeEnabled's default and the tray menu's own diagnostic
+// shiftMirrorResizeEnabled's default and the settings window's own diagnostic
 // text -- see isEffectivelyVirtualized. Defaults to true, matching this
 // project's prior always-on detection behavior. Toggling this off after
 // startup does not retroactively change shiftMirrorResizeEnabled (that
@@ -2590,18 +2564,6 @@ func appendMenuChecked(hMenu windows.Handle, flags uint32, id uintptr, textStr s
 	}
 }
 
-// appendToggleMenuItem appends a checkable menu item, optionally greyed out.
-func appendToggleMenuItem(hMenu windows.Handle, id uintptr, text string, checked, disabled bool) {
-	flags := uint32(wincoe.MF_STRING)
-	if checked {
-		flags |= wincoe.MF_CHECKED
-	}
-	if disabled {
-		flags |= wincoe.MF_DISABLED | wincoe.MF_GRAYED
-	}
-	appendMenuChecked(hMenu, flags, id, text)
-}
-
 // copyUTF16Truncated copies s (as UTF-16) into dst, guaranteeing dst ends up
 // null-terminated even when s must be truncated to fit. A bare
 // copy(dst, windows.StringToUTF16(s)) can silently drop the terminator
@@ -2910,6 +2872,9 @@ type persistedSetting struct {
 	name string
 	v    *atomic.Bool
 
+	// def returns the built-in default, see applySettingDefaults and the settings window's Defaults button.
+	def func() bool
+
 	// skip, if non-nil and returns true, makes loadSettings ignore this
 	// setting's persisted value entirely for this run (keeping whatever
 	// value it already has instead of whatever's on disk). Used only by
@@ -2939,9 +2904,26 @@ func (s *persistedSetting) valueToPersist() bool {
 // atomicBoolSetting constructs the entry for the overwhelmingly common case
 // (a plain *atomic.Bool toggle with no skip condition), so each ordinary
 // entry in persistedSettings below is a single line.
-func atomicBoolSetting(name string, v *atomic.Bool) persistedSetting {
-	return persistedSetting{name: name, v: v}
+func atomicBoolSetting(name string, v *atomic.Bool, def func() bool) persistedSetting {
+	return persistedSetting{name: name, v: v, def: def}
 }
+
+// fixedDefault is the def of a setting whose default doesn't depend on anything detected at startup.
+func fixedDefault(value bool) func() bool {
+	return func() bool { return value }
+}
+
+// applySettingDefaults gives every persisted setting its built-in default. Needs isAdmin and isVirtualized to be set.
+func applySettingDefaults() {
+	for i := range persistedSettings {
+		persistedSettings[i].v.Store(persistedSettings[i].def())
+	}
+}
+
+const (
+	bringToFrontByDefaultOnGesture = true
+	virtualizationDetectionDefault = true
+)
 
 // settingsFilePath is the on-disk location of the persisted systray toggle
 // state. Deliberately a plain file next to the executable (matching this
@@ -2991,50 +2973,63 @@ var settingsFileWriter = wincoe.NewWin11SafeFileWriter(true, 3, 50, &fileWriterL
 var disableFileLoggingForcedByCmdline bool
 
 // persistedSettings is the single source of truth for which boolean
-// systray toggles survive a restart, and under what on-disk key name.
+// systray toggles survive a restart, under what on-disk key name, and with what default.
 // Adding a new persisted toggle means adding exactly one line here (via
-// atomicBoolSetting) -- saveSettings/loadSettings both iterate this table
+// atomicBoolSetting) and one item in settingsGroups (a test checks that) -- saveSettings/loadSettings both iterate this table
 // generically instead of hand-rolling per-field (de)serialization code.
+//
+// NOTE: comments elsewhere that say a setting is "toggleable via systray" (or a "systray toggle"/"systray item")
+// mean the settings window that is opened from the systray menu, see settings_window.go.
 var persistedSettings = []persistedSetting{
-	atomicBoolSetting("focusOnDrag", &focusOnDrag),
-	atomicBoolSetting("doLMBClick2FocusAsFallback", &doLMBClick2FocusAsFallback),
-	atomicBoolSetting("ratelimitOnMove", &ratelimitOnMove),
-	atomicBoolSetting("shouldLogDragRate", &shouldLogDragRate),
-	atomicBoolSetting("asyncResize", &asyncResize),
-	atomicBoolSetting("syncMoveEnabled", &syncMoveEnabled),
-	atomicBoolSetting("asyncFlowControlEnabled", &asyncFlowControlEnabled),
-	atomicBoolSetting("paintGateEnabled", &paintGateEnabled),
-	atomicBoolSetting("requireWinDownHeldDuringGesture", &requireWinDownHeldDuringGesture),
-	atomicBoolSetting("coalesceMoveResizeEvents", &coalesceMoveResizeEvents),
-	atomicBoolSetting("immediateOverlayRepaint", &immediateOverlayRepaint),
-	atomicBoolSetting("missedGestureRecoveryEnabled", &missedGestureRecoveryEnabled),
-	atomicBoolSetting("injectButtonUpOnMissedGestureRecovery", &injectButtonUpOnMissedGestureRecovery),
-	atomicBoolSetting("bringToFrontOnDrag", &bringToFrontOnDrag),
-	atomicBoolSetting("focusOnResize", &focusOnResize),
-	atomicBoolSetting("bringToFrontOnResize", &bringToFrontOnResize),
-	atomicBoolSetting("bringToFrontOnBackgroundClick", &bringToFrontOnBackgroundClick),
-	atomicBoolSetting("unfocusSentToBackWindow", &unfocusSentToBackWindow),
-	atomicBoolSetting("bypassGesturesWhenFullscreen", &bypassGesturesWhenFullscreen),
-	atomicBoolSetting("allowZOrderGesturesOnFullscreen", &allowZOrderGesturesOnFullscreen),
-	atomicBoolSetting("shiftMirrorResizeEnabled", &shiftMirrorResizeEnabled),
-	atomicBoolSetting("radialCenterResizeEnabled", &radialCenterResizeEnabled),
-	atomicBoolSetting("allowShiftHeldBeforeResizeGesture", &allowShiftHeldBeforeResizeGesture),
-	atomicBoolSetting("useThreadAttachInputForFocus", &useThreadAttachInputForFocus),
-	atomicBoolSetting("virtualizationDetectionEnabled", &virtualizationDetectionEnabled),
-	atomicBoolSetting("snapToEdgesEnabled", &snapToEdgesEnabled),
-	atomicBoolSetting("minimizeWhenCantSendToBack", &minimizeWhenCantSendToBack),
-	atomicBoolSetting("razerGlitchDetectEnabled", &razerGlitchDetectEnabled),
-	atomicBoolSetting("razerGlitchResetEnabled", &razerGlitchResetEnabled),
-	atomicBoolSetting("windowMemoryEnabled", &windowMemoryEnabled),
-	atomicBoolSetting("windowMemoryTrackMaximized", &windowMemoryTrackMaximized),
-	atomicBoolSetting("windowMemoryTrackMinimized", &windowMemoryTrackMinimized),
-	atomicBoolSetting("windowMemoryTrackDuplicates", &windowMemoryTrackDuplicates),
-	atomicBoolSetting("windowMemoryRememberMoves", &windowMemoryRememberMoves),
-	atomicBoolSetting("windowMemoryRestoreAtStartup", &windowMemoryRestoreAtStartup),
-	atomicBoolSetting("windowMemoryRestoreRematched", &windowMemoryRestoreRematched),
+	// focus window when gesture applies on it, ie. on drag-Move
+	atomicBoolSetting("focusOnDrag", &focusOnDrag, fixedDefault(bringToFrontByDefaultOnGesture)),
+	//XXX: needed for cmd.exe running as Admin(because thread-attaching focus method fails!), not needed for task manager (thread-attaching method works!)
+	//also needed for focusing a target window while start menu is open already, because thread-attaching focus method fails.
+	atomicBoolSetting("doLMBClick2FocusAsFallback", &doLMBClick2FocusAsFallback, fixedDefault(true)),
+	atomicBoolSetting("ratelimitOnMove", &ratelimitOnMove, fixedDefault(false)),
+	atomicBoolSetting("shouldLogDragRate", &shouldLogDragRate, fixedDefault(false)),
+	atomicBoolSetting("asyncResize", &asyncResize, fixedDefault(false)),                                        // default to sync
+	atomicBoolSetting("syncMoveEnabled", &syncMoveEnabled, fixedDefault(false)),                                // default async; see its doc comment
+	atomicBoolSetting("asyncFlowControlEnabled", &asyncFlowControlEnabled, fixedDefault(true)),                 // default on; see its doc comment
+	atomicBoolSetting("paintGateEnabled", &paintGateEnabled, fixedDefault(true)),                               // default on; see its doc comment
+	atomicBoolSetting("requireWinDownHeldDuringGesture", &requireWinDownHeldDuringGesture, fixedDefault(true)), // default to true
+	atomicBoolSetting("coalesceMoveResizeEvents", &coalesceMoveResizeEvents, fixedDefault(true)),               //default to true
+	atomicBoolSetting("immediateOverlayRepaint", &immediateOverlayRepaint, fixedDefault(false)),                // default to false
+	//"But there genuinely are windows that can outrank even an elevated High-IL process: anything running at System integrity (0x4000) — some SYSTEM-owned services with UI, certain security-related dialogs, etc. It's rare, but real. " -Claude
+	atomicBoolSetting("missedGestureRecoveryEnabled", &missedGestureRecoveryEnabled, func() bool { return !isAdmin }),       // default on if not admin
+	atomicBoolSetting("injectButtonUpOnMissedGestureRecovery", &injectButtonUpOnMissedGestureRecovery, fixedDefault(false)), // default off, see doc comment on the var
+	atomicBoolSetting("bringToFrontOnDrag", &bringToFrontOnDrag, fixedDefault(bringToFrontByDefaultOnGesture)),              // bring dragged window to front of Z-order, same default as focus above
+	atomicBoolSetting("focusOnResize", &focusOnResize, fixedDefault(bringToFrontByDefaultOnGesture)),                        // resize's independent counterpart to focusOnDrag
+	atomicBoolSetting("bringToFrontOnResize", &bringToFrontOnResize, fixedDefault(bringToFrontByDefaultOnGesture)),          // resize's independent counterpart to bringToFrontOnDrag
+	// Default to true: clicking a focused-but-backgrounded window (e.g. one
+	// sent to back via winkey+MMB) should bring it back to the top of the
+	// Z-order rather than leaving it stuck behind everything else.
+	atomicBoolSetting("bringToFrontOnBackgroundClick", &bringToFrontOnBackgroundClick, fixedDefault(true)),
+	atomicBoolSetting("unfocusSentToBackWindow", &unfocusSentToBackWindow, fixedDefault(true)),                 // default on;-- see its doc comment
+	atomicBoolSetting("bypassGesturesWhenFullscreen", &bypassGesturesWhenFullscreen, fixedDefault(false)),      // default off; opt-in
+	atomicBoolSetting("allowZOrderGesturesOnFullscreen", &allowZOrderGesturesOnFullscreen, fixedDefault(true)), // default on; only matters while bypassGesturesWhenFullscreen is on
+	// default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
+	atomicBoolSetting("shiftMirrorResizeEnabled", &shiftMirrorResizeEnabled, func() bool { return !(virtualizationDetectionDefault && isVirtualized) }),
+	atomicBoolSetting("radialCenterResizeEnabled", &radialCenterResizeEnabled, fixedDefault(false)),
+	atomicBoolSetting("allowShiftHeldBeforeResizeGesture", &allowShiftHeldBeforeResizeGesture, fixedDefault(true)), // default on; shift+winkey+RMB starts resize with Shift effect applied
+	atomicBoolSetting("useThreadAttachInputForFocus", &useThreadAttachInputForFocus, fixedDefault(false)),          // default false because for some reason it doesn't seem needed right now 17 July 2026, for me, tho I coulda sworn it was, before!
+	// default on; matches this project's prior always-on detection behavior -- see its own doc comment
+	atomicBoolSetting("virtualizationDetectionEnabled", &virtualizationDetectionEnabled, fixedDefault(virtualizationDetectionDefault)),
+	atomicBoolSetting("snapToEdgesEnabled", &snapToEdgesEnabled, fixedDefault(true)),                 // default on actually
+	atomicBoolSetting("minimizeWhenCantSendToBack", &minimizeWhenCantSendToBack, fixedDefault(true)), // default on; only ever triggers after every z-order stage failed for a window
+	atomicBoolSetting("razerGlitchDetectEnabled", &razerGlitchDetectEnabled, fixedDefault(false)),
+	atomicBoolSetting("razerGlitchResetEnabled", &razerGlitchResetEnabled, fixedDefault(true)),            // default on; only matters while razerGlitchDetectEnabled is on
+	atomicBoolSetting("windowMemoryEnabled", &windowMemoryEnabled, fixedDefault(true)),                    // default on; the position memory only ever acts on windows the user registered
+	atomicBoolSetting("windowMemoryTrackMaximized", &windowMemoryTrackMaximized, fixedDefault(true)),      // default on; a window remembered as maximized is maximized again
+	atomicBoolSetting("windowMemoryTrackMinimized", &windowMemoryTrackMinimized, fixedDefault(false)),     // default off; re-minimizing windows at startup would hide them
+	atomicBoolSetting("windowMemoryTrackDuplicates", &windowMemoryTrackDuplicates, fixedDefault(true)),    // default on; identical windows (two Notepads) are common, each gets its own slot
+	atomicBoolSetting("windowMemoryRememberMoves", &windowMemoryRememberMoves, fixedDefault(true)),        // default on; off = only the placement a window had when it was registered is remembered
+	atomicBoolSetting("windowMemoryRestoreAtStartup", &windowMemoryRestoreAtStartup, fixedDefault(false)), // default off; the windows already open when the feature starts are left where they are
+	atomicBoolSetting("windowMemoryRestoreRematched", &windowMemoryRestoreRematched, fixedDefault(true)),  // default on; a window that matches its rule again after its title changed away and back is restored like any other
 	{
 		name: "disableFileLogging",
 		v:    &disableFileLogging,
+		def:  fixedDefault(false), // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
 		skip: func() bool { return disableFileLoggingForcedByCmdline },
 	},
 }
@@ -3047,28 +3042,6 @@ func findPersistedSetting(v *atomic.Bool) *persistedSetting {
 		}
 	}
 	return nil
-}
-
-// toggleAndPersist flips v and immediately persists all current settings to
-// disk (see saveSettings), so a toggle made via the tray menu survives an
-// unclean exit (crash, kill, power loss) just as reliably as a clean one --
-// there's no separate "save on exit" step to miss.
-func toggleAndPersist(v *atomic.Bool) {
-	v.Store(!v.Load())
-	s := findPersistedSetting(v)
-	if s == nil {
-		logf("toggleAndPersist: BUG: toggled setting isn't registered in persistedSettings, so it won't survive a restart")
-		saveSettings("user changed <unregistered setting>")
-		return
-	}
-	if s.skip != nil && s.skip() {
-		// The user just deliberately toggled a setting that an explicit
-		// command-line flag was overriding for this run: that's now a real
-		// choice and must be persisted like any other, so end the one-run
-		// override (valueToPersist then returns the live value).
-		s.skip = nil
-	}
-	saveSettings("user changed " + s.name)
 }
 
 // saveSettings serializes every entry in persistedSettings to
@@ -3502,7 +3475,8 @@ var ocrIDsToReplace = [...]uint32{
 // Pair every successful install with clearGestureCursor / SPI_SETCURSORS or
 // the system cursors stay wrong until logoff.
 func applyGestureCursor(s *dragSession) {
-	if s != nil && isOwnWindow(s.targetWnd) {
+	if s != nil && isInternalOwnWindow(s.targetWnd) {
+		// (the settings window is ours too, but it's an ordinary window that needs no such exception, see isInternalOwnWindow)
 		// Skip forcing a system-wide gesture cursor for gestures targeting
 		// one of winbollocks' OWN windows -- most reachably the systray
 		// right-click popup menu, which is itself perfectly draggable/
@@ -5268,8 +5242,8 @@ func refocusCandidateVerdict(hwnd, excludeHwnd, excludeRoot windows.Handle) (eli
 		return false, "it is the window just sent to the back"
 	case !wincoe.IsWindowVisible(hwnd):
 		return false, "not visible"
-	case isOwnWindow(hwnd):
-		return false, "belongs to our own process"
+	case isInternalOwnWindow(hwnd):
+		return false, "belongs to our own process (tray, overlays, menus; the settings window doesn't count)"
 	case isInZOrderGroup(hwnd, excludeRoot):
 		return false, "same owner group as the window just sent to the back"
 	case !isWindowReallyOnScreen(hwnd):
@@ -6361,7 +6335,7 @@ func hookWorker() {
 	}
 
 	// 4. The Thread's Private Message Loop
-	pumpMessagesUntilQuit("hookWorker")
+	pumpMessagesUntilQuit("hookWorker", nil)
 }
 
 // pumpMessagesUntilQuit runs the calling thread's message loop until WM_QUIT is
@@ -6373,7 +6347,9 @@ func hookWorker() {
 //
 // This is also the call during which WH_MOUSE_LL/WH_KEYBOARD_LL callbacks get
 // invoked on this thread, and it sleeps at 0% CPU while idle.
-func pumpMessagesUntilQuit(who string) {
+func pumpMessagesUntilQuit(who string, preTranslate func(msg *wincoe.MSG) (consumed bool)) {
+	// preTranslate (nil for none) sees every retrieved message first; true means it consumed it. The main thread uses
+	// it for the keyboard navigation of the settings window, the hook thread must pass nil.
 	var msg wincoe.MSG
 	for {
 		res := wincoe.GetMessage(&msg, 0, 0, 0)
@@ -6385,6 +6361,9 @@ func pumpMessagesUntilQuit(who string) {
 		if uint32(res.R1) == 0 {
 			logf("%s: received WM_QUIT (GetMessage returned 0); leaving its message loop", who)
 			return
+		}
+		if preTranslate != nil && preTranslate(&msg) {
+			continue
 		}
 		_ = wincoe.TranslateMessage(&msg) // nolint:errcheck // don't care
 		if resDis := wincoe.DispatchMessage(&msg); resDis.CallStatusFailed() {
@@ -7616,300 +7595,7 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 				}
 			}()
 
-			{
-				var actFlags uint32 = wincoe.MF_STRING // untyped constants can auto-convert, but not untyped vars(in the below call)
-				if focusOnDrag.Load() {
-					actFlags |= wincoe.MF_CHECKED
-				}
-				focusText := "Activate(aka focus) window when moved if not in focus."
-				appendMenuChecked(hMenu, actFlags, MENU_ACTIVATE_MOVE, focusText)
-			}
-
-			{
-				var bringToFrontOnDragFlags uint32 = wincoe.MF_STRING
-				if bringToFrontOnDrag.Load() {
-					bringToFrontOnDragFlags |= wincoe.MF_CHECKED
-				}
-				// if !focusOnDrag.Load() { //XXX:actually don't, because if it's focused, we can bring it to front
-				// 	bringToFrontOnDragFlags |= MF_DISABLED | MF_GRAYED
-				// }
-				bringToFrontOnDragText := "Bring already-focused(!) window to front of Z-order when starting a drag/move gesture (useful after winkey+MMB sent it to back)"
-				appendMenuChecked(hMenu, bringToFrontOnDragFlags,
-					MENU_TOGGLE_BRING_TO_FRONT_ON_DRAG, bringToFrontOnDragText)
-			}
-
-			{
-				var actResizeFlags uint32 = wincoe.MF_STRING
-				if focusOnResize.Load() {
-					actResizeFlags |= wincoe.MF_CHECKED
-				}
-				focusResizeText := "Activate(aka focus) window when a resize gesture starts if not already in focus."
-				appendMenuChecked(hMenu, actResizeFlags,
-					MENU_TOGGLE_ACTIVATE_RESIZE, focusResizeText)
-			}
-
-			{
-				var bringToFrontOnResizeFlags uint32 = wincoe.MF_STRING
-				if bringToFrontOnResize.Load() {
-					bringToFrontOnResizeFlags |= wincoe.MF_CHECKED
-				}
-				bringToFrontOnResizeText := "Bring already-focused(!) window to front of Z-order when starting a resize gesture (independent of the same option for drag/move above)"
-				appendMenuChecked(hMenu, bringToFrontOnResizeFlags,
-					MENU_TOGGLE_BRING_TO_FRONT_ON_RESIZE, bringToFrontOnResizeText)
-			}
-
-			{
-				var btfbcFlags uint32 = wincoe.MF_STRING
-				if bringToFrontOnBackgroundClick.Load() {
-					btfbcFlags |= wincoe.MF_CHECKED
-				}
-				btfbcText := "Bring backgrounded-but-focused window(ie. winkey+MMB -ed one) to front on LMB/MMB/RMB click"
-				appendMenuChecked(hMenu, btfbcFlags,
-					MENU_TOGGLE_BRING_TO_FRONT_ON_BACKGROUND_CLICK, btfbcText)
-			}
-
-			{
-				var unfocusSentToBackFlags uint32 = wincoe.MF_STRING
-				if unfocusSentToBackWindow.Load() {
-					unfocusSentToBackFlags |= wincoe.MF_CHECKED
-				}
-				//ie. the meaning of winkey+shift+MMB changes when this is true!
-				unfocusSentToBackText := "Switch the focus from the sent-to-back window(but can bring it back with winkey+shift+MMB) to whichever window is now on top"
-				appendMenuChecked(hMenu, unfocusSentToBackFlags,
-					MENU_TOGGLE_UNFOCUS_SENT_TO_BACK, unfocusSentToBackText)
-			}
-
-			{
-				var minimizeUnsendableFlags uint32 = wincoe.MF_STRING
-				if minimizeWhenCantSendToBack.Load() {
-					minimizeUnsendableFlags |= wincoe.MF_CHECKED
-				}
-				minimizeUnsendableText := "If winkey+MMB can't send a window to the very back by any method (eg. Task Manager OG), minimize it instead (winkey+shift+MMB un-minimizes it again while winkey is still held)"
-				appendMenuChecked(hMenu, minimizeUnsendableFlags,
-					MENU_TOGGLE_MINIMIZE_WHEN_CANT_SEND_TO_BACK, minimizeUnsendableText)
-			}
-
-			{
-				var useThreadAttachInputForFocusFlags uint32 = wincoe.MF_STRING
-				if useThreadAttachInputForFocus.Load() {
-					useThreadAttachInputForFocusFlags |= wincoe.MF_CHECKED
-				}
-				useThreadAttachInputForFocusText := "(dontuse)Use AttachThreadInput before attempting any window focus (else focus stealing prevention might happen)"
-				appendMenuChecked(hMenu, useThreadAttachInputForFocusFlags,
-					MENU_TOGGLE_USE_THREADATTACHINPUT_FOR_FOCUS, useThreadAttachInputForFocusText)
-			}
-
-			{
-				var lmbFlags uint32 = wincoe.MF_STRING
-				if doLMBClick2FocusAsFallback.Load() {
-					lmbFlags |= wincoe.MF_CHECKED
-				}
-				if !focusOnDrag.Load() && !focusOnResize.Load() {
-					lmbFlags |= wincoe.MF_DISABLED | wincoe.MF_GRAYED
-				}
-				doLMBClick2FocusAsFallbackText := "Fallback: Use Left Mouse Click to focus (Warning: will click underlying UI elements)."
-				appendMenuChecked(hMenu, lmbFlags,
-					MENU_USE_LMB_TO_FOCUS_AS_FALLBACK, doLMBClick2FocusAsFallbackText)
-			}
-
-			{
-				var rlFlags uint32 = wincoe.MF_STRING
-				if ratelimitOnMove.Load() {
-					rlFlags |= wincoe.MF_CHECKED
-				}
-				ratelimitText := "Rate-limit window moves(by 5x, uses less CPU but looks choppier so ur subconscious will hate it)"
-				appendMenuChecked(hMenu, rlFlags,
-					MENU_RATELIMIT_MOVES, ratelimitText)
-			}
-
-			{
-				var sldrFlags uint32 = wincoe.MF_STRING
-				if shouldLogDragRate.Load() {
-					sldrFlags |= wincoe.MF_CHECKED
-				}
-				// Disable (grey) the "Log rate of moves" item when rate-limit is off
-				if !ratelimitOnMove.Load() {
-					sldrFlags |= wincoe.MF_DISABLED | wincoe.MF_GRAYED
-				}
-				sldrText := "Log rate of moves(only if rate-limit above is enabled)"
-				appendMenuChecked(hMenu, sldrFlags,
-					MENU_LOG_RATE_OF_MOVES, sldrText)
-			}
-
-			{
-				var asyncFlags uint32 = wincoe.MF_STRING
-				if asyncResize.Load() {
-					asyncFlags |= wincoe.MF_CHECKED
-				}
-				asyncText := "Use Async Window Positioning for Resizing(bugged for unresizable windows - it moves them)(don't use this)"
-				appendMenuChecked(hMenu, asyncFlags,
-					MENU_TOGGLE_ASYNC_RESIZE, asyncText)
-			}
-
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_SYNC_MOVE,
-				"Use synchronous SetWindowPos for window moves (off = async: never blocks us on a busy target, e.g. regedit's Find while searching; on = never lags behind but a busy target can stall our main thread)",
-				syncMoveEnabled.Load(), false)
-
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_ASYNC_FLOW_CONTROL,
-				"Async moves/resizes: allow only one outstanding move/resize per window, newest position wins (stops slow-repainting windows, e.g. Windows Firewall console, from lagging seconds behind the cursor)",
-				asyncFlowControlEnabled.Load(), syncMoveEnabled.Load() && !asyncResize.Load())
-
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_PAINT_GATE,
-				"Wait for the target's own repaint (from the previous move/resize) to finish before the next one (stops repaint flashing/lag on slow-repainting windows; async moves/resizes need the option above too)",
-				paintGateEnabled.Load(), false)
-
-			{
-				var reqWinDownFlags uint32 = wincoe.MF_STRING
-				if requireWinDownHeldDuringGesture.Load() {
-					reqWinDownFlags |= wincoe.MF_CHECKED
-				}
-				reqWinDownText := "Require holding down WinKey while performing the gesture(move/resize) - if not you'll hit edge cases" //such as(not anymore this): if you do Winkey+L to lock, then release winkey and LMB(or RMB if resize) then you unlock, the gesture is still in effect(if this is false); actually not anymore now that I got lock/unlock hooks and I reset when winkey+L locks !
-				appendMenuChecked(hMenu, reqWinDownFlags,
-					MENU_TOGGLE_REQUIRE_WINDOWN, reqWinDownText)
-			}
-
-			{
-				var coalesceEventsFlags uint32 = wincoe.MF_STRING
-				if coalesceMoveResizeEvents.Load() {
-					coalesceEventsFlags |= wincoe.MF_CHECKED
-				}
-				coalesceEventsText := "Coalesce Move/Resize (ignores queue history to keep drag responsive), if off it's rate-limited to 60fps"
-				appendMenuChecked(hMenu, coalesceEventsFlags,
-					MENU_TOGGLE_COALESCE_EVENTS, coalesceEventsText)
-			}
-
-			{
-				var snapFlags uint32 = wincoe.MF_STRING
-				if snapToEdgesEnabled.Load() {
-					snapFlags |= wincoe.MF_CHECKED
-				}
-				snapText := fmt.Sprintf("Snap window edges to the monitor's work-area edges (within %dpx) while moving/resizing", snapToEdgesThresholdPx)
-				appendMenuChecked(hMenu, snapFlags,
-					MENU_TOGGLE_SNAP_TO_EDGES, snapText)
-			}
-
-			{
-				var immediateOverlayRepaintFlags uint32 = wincoe.MF_STRING
-				if immediateOverlayRepaint.Load() {
-					immediateOverlayRepaintFlags |= wincoe.MF_CHECKED
-				}
-				immediateOverlayRepaintText := "Force immediate repaint of the resize overlay (avoids freezing if dragging at a certain constant rate), if off, it repaints when target window repaints"
-				appendMenuChecked(hMenu, immediateOverlayRepaintFlags,
-					MENU_TOGGLE_IMMEDIATE_OVERLAY_REPAINT, immediateOverlayRepaintText)
-			}
-
-			{
-				var missedGestureRecoveryFlags uint32 = wincoe.MF_STRING
-				if missedGestureRecoveryEnabled.Load() {
-					missedGestureRecoveryFlags |= wincoe.MF_CHECKED
-				}
-				var missedGestureRecoveryText string
-				if isAdmin {
-					// Ordinary windows can no longer outrank us once elevated (High IL), so
-					// this now only matters for the rarer System-integrity foreground
-					// windows. Not greyed out: that edge case is uncommon but real, and the
-					// IL comparison in winEventProc already makes this a no-op otherwise.
-					missedGestureRecoveryText = "Recover winkey+LMB/RMB gestures missed while switching focus from a higher-integrity window (you're elevated, so this now only matters for rarer System-integrity windows)"
-				} else {
-					missedGestureRecoveryText = "Recover winkey+LMB/RMB gestures missed while switching focus from a higher-integrity window (e.g. Task Manager) (you're not elevated)"
-				}
-				appendMenuChecked(hMenu, missedGestureRecoveryFlags,
-					MENU_TOGGLE_MISSED_GESTURE_RECOVERY, missedGestureRecoveryText)
-			}
-
-			{
-				var injectButtonUpFlags uint32 = wincoe.MF_STRING
-				if injectButtonUpOnMissedGestureRecovery.Load() {
-					injectButtonUpFlags |= wincoe.MF_CHECKED
-				}
-				if !missedGestureRecoveryEnabled.Load() {
-					injectButtonUpFlags |= wincoe.MF_DISABLED | wincoe.MF_GRAYED
-				}
-				injectButtonUpOnMissedGestureRecoveryText := "(dontuse)On missed-gesture recovery, inject a button-release early (Warning: will click LMB or RMB eg. console-paste unexpectedly)"
-				appendMenuChecked(hMenu, injectButtonUpFlags,
-					MENU_TOGGLE_INJECT_BUTTON_UP_ON_RECOVERY, injectButtonUpOnMissedGestureRecoveryText)
-			}
-
-			{
-				var bypassWhenFullscreenFlags uint32 = wincoe.MF_STRING
-				if bypassGesturesWhenFullscreen.Load() {
-					bypassWhenFullscreenFlags |= wincoe.MF_CHECKED
-				}
-				bypassWhenFullscreenText := bypassFullscreenMenuText
-
-				appendMenuChecked(hMenu, bypassWhenFullscreenFlags,
-					MENU_TOGGLE_BYPASS_GESTURES_WHEN_FULLSCREEN, bypassWhenFullscreenText)
-			}
-
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_ZORDER_GESTURES_ON_FULLSCREEN,
-				"Still allow winkey+MMB (send to back) and winkey+shift+MMB (bring back) on fullscreen windows (only matters while the option above is on; winkey+LMB move and winkey+RMB resize stay refused there)",
-				allowZOrderGesturesOnFullscreen.Load(), !bypassGesturesWhenFullscreen.Load())
-
-			{
-				var vmDetectFlags uint32 = wincoe.MF_STRING
-				if virtualizationDetectionEnabled.Load() {
-					vmDetectFlags |= wincoe.MF_CHECKED
-				}
-				var vmDetectText string
-				if isVirtualized {
-					vmDetectText = fmt.Sprintf("Detect virtualization and default Shift-mirror resize off accordingly (currently detected: %s)", virtualizationEvidence)
-				} else {
-					vmDetectText = "Detect virtualization and default Shift-mirror resize off accordingly (none currently detected)"
-				}
-				appendMenuChecked(hMenu, vmDetectFlags,
-					MENU_TOGGLE_VIRTUALIZATION_DETECTION, vmDetectText)
-			}
-
-			{
-				var shiftMirrorFlags uint32 = wincoe.MF_STRING
-				if shiftMirrorResizeEnabled.Load() {
-					shiftMirrorFlags |= wincoe.MF_CHECKED
-				}
-				var shiftMirrorText string
-				if isEffectivelyVirtualized() {
-					shiftMirrorText = "Shift-held resize cursor-warp accelerator (defaulted OFF: virtualization detected; host may fight the warp and instantly shrink the window)"
-				} else {
-					shiftMirrorText = "Shift-held resize cursor-warp accelerator (warps cursor to the opposite edge/corner mid-resize; ignored in center zone)"
-				}
-				appendMenuChecked(hMenu, shiftMirrorFlags,
-					MENU_TOGGLE_SHIFT_MIRROR_RESIZE, shiftMirrorText)
-			}
-
-			{
-				var radialFlags uint32 = wincoe.MF_STRING
-				if radialCenterResizeEnabled.Load() {
-					radialFlags |= wincoe.MF_CHECKED
-				}
-				radialText := "Center-zone radial resize (distance grows; hold Shift to shrink; applies on Shift press/release even without mouse move)"
-				appendMenuChecked(hMenu, radialFlags,
-					MENU_TOGGLE_RADIAL_CENTER_RESIZE, radialText)
-			}
-
-			{
-				var shiftBeforeFlags uint32 = wincoe.MF_STRING
-				if allowShiftHeldBeforeResizeGesture.Load() {
-					shiftBeforeFlags |= wincoe.MF_CHECKED
-				}
-				shiftBeforeText := "Allow Shift held before Win+RMB to start resize (shift+winkey+RMB; corners start mirrored from opposite edge)"
-				appendMenuChecked(hMenu, shiftBeforeFlags,
-					MENU_TOGGLE_SHIFT_HELD_BEFORE_RESIZE, shiftBeforeText)
-			}
-
-			{
-				var noFileLogFlags uint32 = wincoe.MF_STRING
-				if disableFileLogging.Load() {
-					noFileLogFlags |= wincoe.MF_CHECKED
-				}
-				noFileLogText := "Stop logging to file (console/devbuild output, if any, is unaffected)"
-				appendMenuChecked(hMenu, noFileLogFlags,
-					MENU_TOGGLE_DISABLE_FILE_LOGGING, noFileLogText)
-			}
-
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_DETECT,
-				razerGlitchDetectMenuText(), razerGlitchDetectEnabled.Load(), false)
-
-			appendToggleMenuItem(hMenu, MENU_TOGGLE_RAZER_GLITCH_RESET,
-				razerGlitchResetMenuText(), razerGlitchResetEnabled.Load(), !razerGlitchDetectEnabled.Load())
+			appendMenuChecked(hMenu, wincoe.MF_STRING, MENU_SETTINGS, "Settings...")
 
 			appendWindowMemoryMenuItems(hMenu)
 
@@ -8024,122 +7710,10 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 			restoreForegroundAfterTrayMenu()
 
 			switch cmd {
-			case MENU_ACTIVATE_MOVE:
-				toggleAndPersist(&focusOnDrag)
-			case MENU_USE_LMB_TO_FOCUS_AS_FALLBACK:
-				toggleAndPersist(&doLMBClick2FocusAsFallback)
-			case MENU_RATELIMIT_MOVES:
-				toggleAndPersist(&ratelimitOnMove)
-				if !ratelimitOnMove.Load() {
-					moveCounter.Store(0)
-					actualPostCounter.Store(0)
-					//nowOffset := time.Now().Sub(appStartTime)
-					nowOffset := time.Since(appStartTime)
-					lastRateLogTime.Store(int64(nowOffset))
-					lastMovePostedTime.Store(int64(nowOffset))
-					lastPostedX.Store(-1)
-					lastPostedY.Store(-1)
-				}
-			case MENU_LOG_RATE_OF_MOVES:
-				toggleAndPersist(&shouldLogDragRate)
-				// If the user just turned logging ON, flush out old state
-				// so the very first log statement starts fresh!
-				if shouldLogDragRate.Load() { // When turning ON
-					moveCounter.Store(0)
-					actualPostCounter.Store(0)
+			case MENU_SETTINGS:
+				showSettingsWindow()
 
-					nowOffset := time.Since(appStartTime)
-					lastRateLogTime.Store(int64(nowOffset))
-					lastMovePostedTime.Store(int64(nowOffset))
-
-					lastPostedX.Store(-1)
-					lastPostedY.Store(-1)
-				}
-
-			case MENU_TOGGLE_ASYNC_RESIZE:
-				toggleAndPersist(&asyncResize)
-
-			case MENU_TOGGLE_SYNC_MOVE:
-				toggleAndPersist(&syncMoveEnabled)
-
-			case MENU_TOGGLE_ASYNC_FLOW_CONTROL:
-				toggleAndPersist(&asyncFlowControlEnabled)
-
-			case MENU_TOGGLE_PAINT_GATE:
-				toggleAndPersist(&paintGateEnabled)
-
-			case MENU_TOGGLE_REQUIRE_WINDOWN:
-				toggleAndPersist(&requireWinDownHeldDuringGesture)
-
-			case MENU_TOGGLE_COALESCE_EVENTS:
-				toggleAndPersist(&coalesceMoveResizeEvents)
-
-			case MENU_TOGGLE_IMMEDIATE_OVERLAY_REPAINT:
-				toggleAndPersist(&immediateOverlayRepaint)
-
-			case MENU_TOGGLE_MISSED_GESTURE_RECOVERY:
-				toggleAndPersist(&missedGestureRecoveryEnabled)
-
-			case MENU_TOGGLE_INJECT_BUTTON_UP_ON_RECOVERY:
-				toggleAndPersist(&injectButtonUpOnMissedGestureRecovery)
-
-			case MENU_TOGGLE_BRING_TO_FRONT_ON_DRAG:
-				toggleAndPersist(&bringToFrontOnDrag)
-
-			case MENU_TOGGLE_ACTIVATE_RESIZE:
-				toggleAndPersist(&focusOnResize)
-
-			case MENU_TOGGLE_BRING_TO_FRONT_ON_RESIZE:
-				toggleAndPersist(&bringToFrontOnResize)
-
-			case MENU_TOGGLE_BRING_TO_FRONT_ON_BACKGROUND_CLICK:
-				toggleAndPersist(&bringToFrontOnBackgroundClick)
-
-			case MENU_TOGGLE_UNFOCUS_SENT_TO_BACK:
-				toggleAndPersist(&unfocusSentToBackWindow)
-
-			case MENU_TOGGLE_MINIMIZE_WHEN_CANT_SEND_TO_BACK:
-				toggleAndPersist(&minimizeWhenCantSendToBack)
-
-			case MENU_TOGGLE_BYPASS_GESTURES_WHEN_FULLSCREEN:
-				toggleAndPersist(&bypassGesturesWhenFullscreen)
-
-			case MENU_TOGGLE_ZORDER_GESTURES_ON_FULLSCREEN:
-				toggleAndPersist(&allowZOrderGesturesOnFullscreen)
-
-			case MENU_TOGGLE_SHIFT_MIRROR_RESIZE:
-				toggleAndPersist(&shiftMirrorResizeEnabled)
-
-			case MENU_TOGGLE_RADIAL_CENTER_RESIZE:
-				toggleAndPersist(&radialCenterResizeEnabled)
-
-			case MENU_TOGGLE_SHIFT_HELD_BEFORE_RESIZE:
-				toggleAndPersist(&allowShiftHeldBeforeResizeGesture)
-
-			case MENU_TOGGLE_USE_THREADATTACHINPUT_FOR_FOCUS:
-				toggleAndPersist(&useThreadAttachInputForFocus)
-
-			case MENU_TOGGLE_VIRTUALIZATION_DETECTION:
-				toggleAndPersist(&virtualizationDetectionEnabled)
-
-			case MENU_TOGGLE_SNAP_TO_EDGES:
-				toggleAndPersist(&snapToEdgesEnabled)
-
-			case MENU_TOGGLE_DISABLE_FILE_LOGGING:
-				toggleAndPersist(&disableFileLogging)
-
-			case MENU_TOGGLE_RAZER_GLITCH_DETECT:
-				toggleAndPersist(&razerGlitchDetectEnabled)
-				logRazerGlitchFixState("was changed via the systray")
-
-			case MENU_TOGGLE_RAZER_GLITCH_RESET:
-				toggleAndPersist(&razerGlitchResetEnabled)
-				logRazerGlitchFixState("was changed via the systray")
-
-			case MENU_TOGGLE_WINDOW_MEMORY, MENU_TOGGLE_WINDOW_MEMORY_MAXIMIZED, MENU_TOGGLE_WINDOW_MEMORY_MINIMIZED,
-				MENU_TOGGLE_WINDOW_MEMORY_DUPLICATES, MENU_TOGGLE_WINDOW_MEMORY_REMEMBER_MOVES, MENU_TOGGLE_WINDOW_MEMORY_RESTORE_AT_STARTUP,
-				MENU_TOGGLE_WINDOW_MEMORY_RESTORE_REMATCHED,
-				MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
+			case MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
 				handleWindowMemoryMenuCommand(cmd)
 
 			case MENU_EXIT:
@@ -8216,6 +7790,8 @@ func deinit() {
 
 	stopWindowMemory() // flushes the pending remembered positions to disk; main thread only, like the rest of deinit()
 
+	deinitSettingsWindow() // unapplied changes in it are lost, like with any other way of closing the program
+
 	htidcached := hookThreadID.Load()
 	if htidcached != 0 {
 		// Send WM_QUIT (0x0012) directly to the hook thread's message queue
@@ -8291,10 +7867,7 @@ func deinitOverlayClass() {
 
 	if overlayClassRegistered.Load() { //deinit it only if it was inited ever
 		// instance := uintptr(selfHInstance)
-		classNamePtr := mustUTF16(winbollocksResizingOverlayClassName)
-		if res2 := wincoe.UnregisterClassW(classNamePtr, selfHInstance); res2.Failed() {
-			logf("deinitOverlayClass: UnregisterClassW failed for overlay class %s, res: %v", winbollocksHiddenClassName, res2)
-		}
+		unregisterWindowClass("deinitOverlayClass", winbollocksResizingOverlayClassName)
 	}
 }
 
@@ -8307,10 +7880,7 @@ func deinitMainMsgHwnd() {
 
 	if hiddenClassRegistered.Load() { //deinit it only if it was inited ever
 		// instance := uintptr(selfHInstance)
-		classNamePtr := mustUTF16(winbollocksHiddenClassName)
-		if res3 := wincoe.UnregisterClassW(classNamePtr, selfHInstance); res3.Failed() {
-			logf("deinitMainMsgHwnd: UnregisterClassW failed for our own hidden class named %s, res: %v", winbollocksHiddenClassName, res3)
-		}
+		unregisterWindowClass("deinitMainMsgHwnd", winbollocksHiddenClassName)
 	}
 }
 
@@ -9211,68 +8781,28 @@ func init() {
 	isAdmin = token.IsElevated() // must init this before setting missedGestureRecoveryEnabled which depends on it, so either put it in same init() and do it first(like now), or put its init() before the init() of missedGestureRecoveryEnabled
 
 	isVirtualized, virtualizationEvidence = detectVirtualization() // must init this before setting shiftMirrorResizeEnabled below, same reasoning as isAdmin above
-	virtualizationDetectionEnabled.Store(true)                     // default on; matches this project's prior always-on detection behavior -- see its own doc comment
 
 	//defaults:
-	const bringToFrontByDefaultOnGesture = true
-	focusOnDrag.Store(bringToFrontByDefaultOnGesture)          // focus window when gesture applies on it, ie. on drag-Move
-	bringToFrontOnDrag.Store(bringToFrontByDefaultOnGesture)   // bring dragged window to front of Z-order, same default as focus above
-	focusOnResize.Store(bringToFrontByDefaultOnGesture)        // resize's independent counterpart to focusOnDrag
-	bringToFrontOnResize.Store(bringToFrontByDefaultOnGesture) // resize's independent counterpart to bringToFrontOnDrag
-	// Default to true: clicking a focused-but-backgrounded window (e.g. one
-	// sent to back via winkey+MMB) should bring it back to the top of the
-	// Z-order rather than leaving it stuck behind everything else.
-	bringToFrontOnBackgroundClick.Store(true)
+	applySettingDefaults() // see persistedSettings for each setting's default
 
-	unfocusSentToBackWindow.Store(true) // default on;-- see its doc comment
+	foregroundWasHigherIntegrity.Store(false)    // no known-blocked foreground yet
+	checkForMissedGestureOnNextMove.Store(false) // nothing to recover yet
 
-	useThreadAttachInputForFocus.Store(false) // default false because for some reason it doesn't seem needed right now 17 July 2026, for me, tho I coulda sworn it was, before!
-
-	//XXX: needed for cmd.exe running as Admin(because thread-attaching focus method fails!), not needed for task manager (thread-attaching method works!)
-	//also needed for focusing a target window while start menu is open already, because thread-attaching focus method fails.
-	doLMBClick2FocusAsFallback.Store(true)
-
-	ratelimitOnMove.Store(false)
-	shouldLogDragRate.Store(false)
-	asyncResize.Store(false)                      // default to sync
-	syncMoveEnabled.Store(false)                  // default async; see its doc comment
-	asyncFlowControlEnabled.Store(true)           // default on; see its doc comment
-	paintGateEnabled.Store(true)                  // default on; see its doc comment
-	requireWinDownHeldDuringGesture.Store((true)) // default to true
-	coalesceMoveResizeEvents.Store(true)          //default to true
-	immediateOverlayRepaint.Store(false)          // default to false
-	foregroundWasHigherIntegrity.Store(false)     // no known-blocked foreground yet
-	checkForMissedGestureOnNextMove.Store(false)  // nothing to recover yet
-
-	//"But there genuinely are windows that can outrank even an elevated High-IL process: anything running at System integrity (0x4000) — some SYSTEM-owned services with UI, certain security-related dialogs, etc. It's rare, but real. " -Claude
-	missedGestureRecoveryEnabled.Store(!isAdmin) // default on if not admin
-
-	injectButtonUpOnMissedGestureRecovery.Store(false) // default off, see doc comment on the var
-
-	bypassGesturesWhenFullscreen.Store(false)   // default off; opt-in
-	allowZOrderGesturesOnFullscreen.Store(true) // default on; only matters while bypassGesturesWhenFullscreen is on
-	snapToEdgesEnabled.Store(true)              // default on actually
-	minimizeWhenCantSendToBack.Store(true)      // default on; only ever triggers after every z-order stage failed for a window
-	razerGlitchResetEnabled.Store(true)         // default on; only matters while razerGlitchDetectEnabled is on
-	windowMemoryTrackMaximized.Store(true)      // default on; a window remembered as maximized is maximized again
-	windowMemoryTrackMinimized.Store(false)     // default off; re-minimizing windows at startup would hide them
-	windowMemoryTrackDuplicates.Store(true)     // default on; identical windows (two Notepads) are common, each gets its own slot
-	windowMemoryEnabled.Store(true)             // default on; the position memory only ever acts on windows the user registered
-
-	windowMemoryRememberMoves.Store(true)     // default on; off = only the placement a window had when it was registered is remembered
-	windowMemoryRestoreAtStartup.Store(false) // default off; the windows already open when the feature starts are left where they are
-	windowMemoryRestoreRematched.Store(true)  // default on; a window that matches its rule again after its title changed away and back is restored like any other
-	disableFileLogging.Store(false)           // default off; file logging stays on unless explicitly disabled via -nolog/--nolog or systray
-
-	shiftMirrorResizeEnabled.Store(!isEffectivelyVirtualized()) // default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
-	allowShiftHeldBeforeResizeGesture.Store(true)               // default on; shift+winkey+RMB starts resize with Shift effect applied
-
-	lastPostedX.Store(-1)
-	lastPostedY.Store(-1)
-	nowOffset := time.Since(appStartTime)
 	//staleFIXME: these 2 need to be set when startDragging(see 'capturing' bool) happens(ie. state changed from not dragging to dragging, so 1 time not on every drag/move event!), every time! so not here!
+	resetDragRateState()
+}
+
+// resetDragRateState forgets the drag-rate statistics and the last posted move, so that rate limiting and its
+// logging start fresh.
+func resetDragRateState() {
+	moveCounter.Store(0)
+	actualPostCounter.Store(0)
+	//nowOffset := time.Now().Sub(appStartTime)
+	nowOffset := time.Since(appStartTime)
 	lastRateLogTime.Store(int64(nowOffset))
 	lastMovePostedTime.Store(int64(nowOffset))
+	lastPostedX.Store(-1)
+	lastPostedY.Store(-1)
 }
 
 var selfPID uint32
@@ -10057,7 +9587,7 @@ func runApplication(_token theILockedMainThreadToken) error { //XXX: must be cal
 
 	//You should call lockRAM() at the very end of your initialization sequence, but before you enter the main message loop (GetMessage).
 	lockRAM()
-	pumpMessagesUntilQuit("main thread")
+	pumpMessagesUntilQuit("main thread", settingsDialogMessage)
 
 	// THE LOOP EXITED. Why? Let's check if the hook thread crashed.
 	if p := hookPanicPayload.Load(); p != nil {

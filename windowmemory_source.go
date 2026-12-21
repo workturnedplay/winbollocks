@@ -52,6 +52,7 @@ type windowSource interface {
 	isAlive(hwnd windows.Handle) bool
 
 	// isOwn reports whether the window belongs to winbollocks itself (tray, overlays...): never remembered.
+	// The one exception is the settings window (see isInternalOwnWindow): an ordinary window that can be registered.
 	isOwn(hwnd windows.Handle) bool
 
 	// processID returns the id of the window's process, to notice a reused HWND.
@@ -196,7 +197,7 @@ func (win32WindowSource) snapshot(hwnd windows.Handle) (windowSnapshot, error) {
 
 func (win32WindowSource) isAlive(hwnd windows.Handle) bool { return wincoe.IsWindow(hwnd) }
 
-func (win32WindowSource) isOwn(hwnd windows.Handle) bool { return isOwnWindow(hwnd) }
+func (win32WindowSource) isOwn(hwnd windows.Handle) bool { return isInternalOwnWindow(hwnd) }
 
 func (win32WindowSource) processID(hwnd windows.Handle) (uint32, error) {
 	pid, err := readWindowPID(hwnd)

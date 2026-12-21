@@ -75,7 +75,11 @@ The following behaviors are implemented:
 
 ### System Tray Configuration
 
-Right-clicking the `winbollocks` icon in the system tray provides a massive list of live toggles to customize the app's behavior:
+Right-clicking the `winbollocks` icon in the system tray opens a short menu: **Settings...**, the window position memory status line, **Open the config / log folder**, the currently held keys, and **Exit**.
+
+**Settings...** opens a resizable settings window with all the toggles below, grouped in titled frames, their long descriptions word-wrapped to the window's width, and a scrollbar that is always shown (greyed out when everything fits). Nothing takes effect until **Apply**. **Cancel** puts back what was set when the window was opened (even what was applied since) and closes it, **Defaults** only ticks the built-in defaults (**Apply** still has to be pressed), and closing the window with unapplied changes (title bar X, Alt+F4, Esc) asks first. The window opens centered on the monitor the cursor is on and can be moved/resized like any other (also with winkey+LMB/RMB). Its position and size are not saved by it: register it with the window position memory (winkey+LMB drag, then RMB) if you want that.
+
+The toggles:
 
 | Feature | Description |
 | --- | --- |
