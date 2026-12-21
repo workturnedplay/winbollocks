@@ -427,7 +427,7 @@ func resolveLogFilePath(envLogFile, logDir, cfgDir, cwd string) (path, warning s
 			return defaultPath, fmt.Sprintf("Bad log file path %q from %s, using the default %q instead", raw, from, defaultPath)
 		}
 		if !dirLike {
-			if fi, err := os.Stat(wanted); err == nil && fi.IsDir() {
+			if fi, err := os.Stat(wanted); err == nil && fi.IsDir() { //nolint:gosec // G703: wanted comes from this process's own environment (winbollocks_log_file), never from network input
 				dirLike = true
 			}
 		}

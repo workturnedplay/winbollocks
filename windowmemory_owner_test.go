@@ -22,10 +22,10 @@ func (f *fakeSource) ownerOf(h windows.Handle) (ownerInfo, error) {
 	if w.owner == 0 {
 		return ownerInfo{}, nil
 	}
-	ow, ownerErr := f.get(w.owner)
-	if ownerErr != nil {
+	if !f.isAlive(w.owner) {
 		return ownerInfo{}, nil // a gone owner is no usable owner
 	}
+	ow := f.wins[w.owner] // present: isAlive just said so
 	mon, monErr := f.monitorRect(w.owner)
 	if monErr != nil {
 		return ownerInfo{}, wrapFake(monErr)

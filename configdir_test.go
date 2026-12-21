@@ -50,7 +50,7 @@ func TestAbsoluteAgainst(t *testing.T) {
 	if got, ok := absoluteAgainst(base, base); !ok || got != base {
 		t.Errorf("absolute: %q %v", got, ok)
 	}
-	if got, ok := absoluteAgainst(base, `\x`); !ok || got != filepath.Join(filepath.VolumeName(base), `\x`) {
+	if got, ok := absoluteAgainst(base, `\x`); !ok || got != filepath.VolumeName(base)+`\x` {
 		t.Errorf("rooted without a drive: %q %v", got, ok)
 	}
 	if _, ok := absoluteAgainst(base, `C:x`); ok {
