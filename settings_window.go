@@ -708,7 +708,12 @@ func (w *settingsWindow) rebuildFont() error {
 
 // controlHWNDs lists every control of the window: the buttons, the scroll hint and the checkboxes.
 func (w *settingsWindow) controlHWNDs() []windows.Handle {
-	out := []windows.Handle{w.defaultsBtn, w.applyBtn, w.cancelBtn, w.hintLabel}
+	// Preallocate exact backing-array capacity to avoid slice growth on append.
+	out := make([]windows.Handle, 4, 4+len(w.controls))
+	out[0] = w.defaultsBtn
+	out[1] = w.applyBtn
+	out[2] = w.cancelBtn
+	out[3] = w.hintLabel
 	for _, c := range w.controls {
 		out = append(out, c.hwnd)
 	}
