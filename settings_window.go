@@ -73,6 +73,30 @@ const (
 	settingsItemSlack     int32 = 4
 )
 
+// Virtual keys and window messages wincoe doesn't define (more virtual keys are in razer_glitch.go).
+const (
+	vkTab   = 0x09
+	vkSpace = 0x20
+	vkNext  = 0x22 // PageDown
+	vkEnd   = 0x23
+	vkHome  = 0x24
+	vkLeft  = 0x25 // vkLeft..vkDown (0x25-0x28) are the four arrows
+
+	wmActivate = 0x0006
+	waInactive = 0
+)
+
+// settingsTitleFlags is how group titles are laid out, both when painted and when measured.
+const settingsTitleFlags = wincoe.DT_WORDBREAK | wincoe.DT_NOPREFIX
+
+// settingsScrollKeys are the keys that scroll the content, with the scrollbar request each one stands for.
+var settingsScrollKeys = map[uintptr]uintptr{
+	vkPrior: wincoe.SB_PAGEUP,
+	vkNext:  wincoe.SB_PAGEDOWN,
+	vkHome:  wincoe.SB_TOP,
+	vkEnd:   wincoe.SB_BOTTOM,
+}
+
 /* ---------------- What is shown ---------------- */
 
 // settingEnabledFunc says whether a checkbox is enabled, given the (not necessarily applied) value of every setting.
@@ -222,20 +246,30 @@ func takeSettingsSnapshot() settingsSnapshot {
 // applySettingValues makes the live settings equal to wanted (settings not in it are left alone), persists them all
 // in one write, so that a change survives an unclean exit (crash, kill, power loss) just as reliably as a clean one,
 // and runs what a change needs done. restoreOverrides (may be nil) puts command line overrides back in force, for
-// Cancel. Returns how many settings changed.
+// Cancel. Returns how many settings changed (an override that was only put back counts too).
 func applySettingValues(wanted settingValues, restoreOverrides map[*atomic.Bool]func() bool) int {
 	var names []string
 	changed := make(map[*atomic.Bool]bool)
 	for i := range persistedSettings {
 		s := &persistedSettings[i]
 		value, ok := wanted[s.v]
-		if !ok || s.v.Load() == value {
+		if !ok {
 			continue
 		}
-		s.v.Store(value)
-		changed[s.v] = true
+		override, had := restoreOverrides[s.v]
+		// An override that an earlier Apply ended must come back even if the value is the wanted one already (toggled
+		// off, applied, toggled on again, applied, then Cancel), else the file would keep the overriding value.
+		reinstate := had && s.skip == nil
+		differs := s.v.Load() != value
+		if !differs && !reinstate {
+			continue
+		}
+		if differs {
+			s.v.Store(value)
+			changed[s.v] = true
+		}
 		names = append(names, s.name)
-		if override, had := restoreOverrides[s.v]; had {
+		if had {
 			s.skip = override
 		} else if s.skip != nil && s.skip() {
 			// The user just deliberately toggled a setting that an explicit
@@ -481,16 +515,19 @@ func workAreaAtCursor() (wincoe.RECT, error) {
 	return mons[i].Work, nil
 }
 
-// showSettingsWindow opens the settings window, or brings the open one to the front.
-func showSettingsWindow() {
+// showSettingsWindow opens the settings window, or brings the open one to the front. It reports whether the window
+// is there now (if not, the caller still has to take care of the focus).
+func showSettingsWindow() bool {
 	if w := settingsUI; w != nil {
 		w.bringToFront()
-		return
+		return true
 	}
 	if err := openSettingsWindow(); err != nil {
 		logf("showSettingsWindow: %v", err)
 		showTrayInfo(selfName, truncateRunes(fmt.Sprintf("Can't open the settings window: %v", err), noticeMaxRunes))
+		return false
 	}
+	return true
 }
 
 func openSettingsWindow() (retErr error) {
@@ -538,12 +575,17 @@ func openSettingsWindow() (retErr error) {
 	}
 
 	_ = wincoe.ShowWindow(w.hwnd, wincoe.SW_SHOWNORMAL) // return value is only the prior visibility state
+	if !wincoe.IsWindowVisible(w.hwnd) || wincoe.IsIconic(w.hwnd) || isMaximized(w.hwnd) {
+		// The very first ShowWindow call of a process takes the launcher's STARTUPINFO instead of its argument (eg. a
+		// shortcut set to "Run: minimized", or a hidden launch). A second one is honoured.
+		_ = wincoe.ShowWindow(w.hwnd, wincoe.SW_SHOWNORMAL)
+	}
 	setForegroundWindow(w.hwnd, "openSettingsWindow: SetForegroundWindow failed")
 	if len(w.controls) > 0 {
 		focusSettingsHWND(w.controls[0].hwnd)
 	}
 	// Our WinEvent hook skips our own process, so window position memory has to be told.
-	noteWindowShown(w.hwnd)
+	w.reportWinEvent(wincoe.EVENT_OBJECT_SHOW)
 	return nil
 }
 
@@ -562,8 +604,10 @@ func (w *settingsWindow) createChildren() error {
 	const controlStyle = wincoe.WS_CHILD | wincoe.WS_VISIBLE | wincoe.WS_TABSTOP
 	for _, g := range w.groups {
 		for _, item := range g.items {
+			// No BS_NOTIFY: with it a double-click is reported as BN_DOUBLECLICKED, which may cost the second toggle.
+			// Without it a double-click is just another click. Keyboard focus changes are followed in settingsDialogMessage.
 			hwnd, createErr := createSettingsHWND(0, "BUTTON", menuEscape(item.label),
-				controlStyle|wincoe.BS_AUTOCHECKBOX|wincoe.BS_MULTILINE|wincoe.BS_TOP|wincoe.BS_NOTIFY,
+				controlStyle|wincoe.BS_AUTOCHECKBOX|wincoe.BS_MULTILINE|wincoe.BS_TOP,
 				0, 0, w.canvas, settingsIDFirstCheckbox+len(w.controls))
 			if createErr != nil {
 				return fmt.Errorf("createChildren: checkbox %q: %w", item.label, createErr)
@@ -707,7 +751,7 @@ func (w *settingsWindow) measureGroups(width int32, m settingsLayoutMetrics) []s
 	textWidth := max(settingsItemWidth(width, m)-w.px(settingsCheckboxInset), 1)
 	sizes := make([]settingsGroupSizes, len(w.groups))
 	for gi, g := range w.groups {
-		sizes[gi].TitleWidth, sizes[gi].TitleHeight = w.measure(g.title, textWidth, wincoe.DT_SINGLELINE|wincoe.DT_NOPREFIX)
+		sizes[gi].TitleWidth, sizes[gi].TitleHeight = w.measure(g.title, settingsItemWidth(width, m), settingsTitleFlags)
 		for _, item := range g.items {
 			_, h := w.measure(menuEscape(item.label), textWidth, wincoe.DT_WORDBREAK)
 			sizes[gi].ItemHeights = append(sizes[gi].ItemHeights, max(h+w.px(settingsItemSlack), w.px(settingsMinItemHeight)))
@@ -896,7 +940,7 @@ func (w *settingsWindow) paintCanvas() {
 			title := g.Title
 			fill(wincoe.RECT{Left: title.Left - gap, Top: title.Top, Right: title.Right + gap, Bottom: title.Bottom}, backBrush)
 			if drawRes := wincoe.DrawText(hdc, mustUTF16(w.groups[i].title), wincoe.DrawTextLengthNullTerminated, &title,
-				wincoe.DT_SINGLELINE|wincoe.DT_NOPREFIX); drawRes.Failed() {
+				settingsTitleFlags); drawRes.Failed() {
 				return fmt.Errorf("drawing the title %q: %w", w.groups[i].title, drawRes.Err)
 			}
 		}
@@ -1098,7 +1142,59 @@ func deinitSettingsWindow() {
 // settingsDialogMessage is the main message loop's pre-translation: keyboard navigation inside the settings window.
 func settingsDialogMessage(msg *wincoe.MSG) bool {
 	w := settingsUI
-	return w != nil && w.hwnd != 0 && wincoe.IsDialogMessage(w.hwnd, msg)
+	if w == nil || w.hwnd == 0 {
+		return false
+	}
+	// Read before IsDialogMessage, which dispatches the message.
+	isKeyDown, key := msg.Message == wincoe.WM_KEYDOWN, msg.WParam
+	if isKeyDown {
+		if request, scrolls := settingsScrollKeys[key]; scrolls && w.contains(msg.HWnd) {
+			w.onVScroll(request)
+			return true
+		}
+	}
+	if !wincoe.IsDialogMessage(w.hwnd, msg) {
+		return false
+	}
+	// Esc can close the window from within IsDialogMessage, then there's nothing to scroll.
+	if isKeyDown && settingsUI == w && movesSettingsFocus(key) {
+		w.ensureFocusVisible()
+	}
+	return true
+}
+
+// movesSettingsFocus reports whether pressing key can move the keyboard focus, or acts on the focused control (which
+// then had better be visible). Other keys (eg. Win for a gesture) must not make the content jump.
+func movesSettingsFocus(key uintptr) bool {
+	return key == vkTab || key == vkSpace || (key >= vkLeft && key <= vkDown)
+}
+
+// contains reports whether hwnd is this window or one of its descendants.
+func (w *settingsWindow) contains(hwnd windows.Handle) bool {
+	root, err := wincoe.GetAncestorChecked(hwnd, wincoe.GA_ROOT)
+	if err != nil {
+		logf("settings window: can't tell what HWND=0x%X belongs to: %v", hwnd, err)
+		return false
+	}
+	return root == w.hwnd
+}
+
+// ensureFocusVisible scrolls to the checkbox that has the keyboard focus, if one does. Only for keyboard focus
+// changes: scrolling under a pressed mouse button would cancel the click.
+func (w *settingsWindow) ensureFocusVisible() {
+	var gti wincoe.GUITHREADINFO
+	if res := wincoe.GetGUIThreadInfo(mainThreadID, &gti); res.Failed() {
+		logf("settings window: GetGUIThreadInfo failed, not scrolling to the focused checkbox: %v", res.Err)
+		return
+	}
+	w.ensureVisible(slices.IndexFunc(w.controls, func(c settingsControl) bool { return c.hwnd == gti.HwndFocus }))
+}
+
+// reportWinEvent hands winEventProc an event about this window, as if the WinEvent hook had delivered it: the hook
+// skips our own process, yet for window position memory, the tray menu's focus restore and missed-gesture recovery
+// this window is like any other.
+func (w *settingsWindow) reportWinEvent(event uint32) {
+	_ = winEventProc(0, event, w.hwnd, wincoe.OBJID_WINDOW, 0, 0, 0) // WinEvent callbacks return 0 (no chaining)
 }
 
 /* ---------------- Window procedure ---------------- */
@@ -1106,18 +1202,16 @@ func settingsDialogMessage(msg *wincoe.MSG) bool {
 // settingsWndProc serves the window, the viewport and the canvas.
 func settingsWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 	if w := settingsUI; w != nil && hwnd != 0 {
-		switch hwnd {
-		case w.hwnd:
-			if w.onWindowMessage(msg, wParam, lParam) {
-				return 0
-			}
-		case w.viewport:
-			if msg == wincoe.WM_VSCROLL && lParam == 0 {
-				w.onVScroll(wParam)
-				return 0
-			}
-		case w.canvas:
-			if handled, result := w.onCanvasMessage(msg, wParam, lParam); handled {
+		// Separate ifs and not a switch: HWNDs aren't an enum, which the exhaustive linter takes a switch on them for.
+		if hwnd == w.hwnd && w.onWindowMessage(msg, wParam, lParam) {
+			return 0
+		}
+		if hwnd == w.viewport && msg == wincoe.WM_VSCROLL && lParam == 0 {
+			w.onVScroll(wParam)
+			return 0
+		}
+		if hwnd == w.canvas {
+			if handled, result := w.onCanvasMessage(msg, wParam); handled {
 				return result
 			}
 		}
@@ -1157,25 +1251,23 @@ func (w *settingsWindow) onWindowMessage(msg uint32, wParam, lParam uintptr) (ha
 		return true
 	case wincoe.WM_EXITSIZEMOVE:
 		// Our WinEvent hook skips our own process, so window position memory has to be told.
-		noteWindowMoveSizeEnded(w.hwnd)
+		w.reportWinEvent(wincoe.EVENT_SYSTEM_MOVESIZEEND)
+	case wmActivate:
+		if wParam&0xFFFF != waInactive {
+			w.reportWinEvent(wincoe.EVENT_SYSTEM_FOREGROUND)
+		}
+		// not "handled": DefWindowProc gives the window the keyboard focus
 	case wincoe.WM_NCDESTROY:
 		w.release()
 	}
 	return false
 }
 
-func (w *settingsWindow) onCanvasMessage(msg uint32, wParam, lParam uintptr) (handled bool, result uintptr) {
+func (w *settingsWindow) onCanvasMessage(msg uint32, wParam uintptr) (handled bool, result uintptr) {
 	switch msg {
 	case wincoe.WM_COMMAND:
-		id := int(wParam & 0xFFFF)
-		switch (wParam >> 16) & 0xFFFF {
-		case wincoe.BN_CLICKED:
+		if (wParam>>16)&0xFFFF == wincoe.BN_CLICKED {
 			w.refreshState()
-		case wincoe.BN_SETFOCUS:
-			// Only for keyboard focus changes: scrolling under a pressed mouse button would cancel the click.
-			if !keyDown(wincoe.VK_LBUTTON) && !keyDown(wincoe.VK_RBUTTON) {
-				w.ensureVisible(id - settingsIDFirstCheckbox)
-			}
 		}
 		return true, 0
 	case wincoe.WM_CTLCOLORSTATIC:

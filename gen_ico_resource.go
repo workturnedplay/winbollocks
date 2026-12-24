@@ -65,12 +65,12 @@ func main() {
 			Name:    "workturnedplay.winbollocks",
 			Version: [4]uint16{1, 0, 0, 0},
 		},
-		Description:    "winbollocks",
-		Compatibility:  winres.Win10AndAbove,
-		ExecutionLevel: winres.AsInvoker,
-		DPIAwareness:   winres.DPIPerMonitorV2,
-		UIAccess:       false,
-		Dependencies:   []winres.Dependency{winres.WindowsCommonControls6},
+		Description:         "winbollocks",
+		Compatibility:       winres.Win10AndAbove,
+		ExecutionLevel:      winres.AsInvoker,
+		DPIAwareness:        winres.DPIPerMonitorV2,
+		UIAccess:            false,
+		UseCommonControlsV6: true,
 	})
 
 	// 5. Write out the COFF object file for x64 Windows

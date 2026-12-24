@@ -398,7 +398,7 @@ func observeRazerGlitchKey(vk uint32, wParam uintptr, eventTimeMs uint32) {
 func onRazerGlitchDetected(summary string) {
 	if !razerGlitchResetEnabled.Load() {
 		// Detect-only mode: the burst was already cleared by observeRazerGlitchKey, so this is logged once per detected burst, not repeatedly.
-		logf("Razer keyboard glitch detected (%s) but resetting the keyboard is turned off in the systray; not resetting", summary)
+		logf("Razer keyboard glitch detected (%s) but resetting the keyboard is turned off in Settings; not resetting", summary)
 		return
 	}
 	if !razerGlitchResetInFlight.CompareAndSwap(false, true) {

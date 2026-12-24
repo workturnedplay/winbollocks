@@ -52,7 +52,7 @@ The following behaviors are implemented:
 
 **5b. Razer keyboard media-key glitch fixer (optional, off by default)**
 
-* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in the systray, `winbollocks` passively watches the media keys for the glitch's signature, ie. presses too short for a finger, a key released and pressed again within milliseconds, or non-stop alternating press/release for 10+ seconds; it never swallows them and restarts the keyboard device, like `devcon restart` does. Restarting is a separate systray option (on by default, greyed out while watching is off), so you can also just watch and log the glitch without ever resetting the keyboard. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
+* Some Razer keyboards (VID_1532&PID_0109) start spamming a media key until the keyboard is re-enumerated (eg. after resuming from Sleep). When enabled in Settings, `winbollocks` passively watches the media keys for the glitch's signature, ie. presses too short for a finger, a key released and pressed again within milliseconds, or non-stop alternating press/release for 10+ seconds; it never swallows them and restarts the keyboard device, like `devcon restart` does. Restarting is a separate setting (on by default, greyed out while watching is off), so you can also just watch and log the glitch without ever resetting the keyboard. Restarting a device needs Administrator rights (use `runasadmin.bat`); without them the glitch is only detected and logged.
 
 **6. Missed Gesture Recovery**
 
@@ -77,7 +77,7 @@ The following behaviors are implemented:
 
 Right-clicking the `winbollocks` icon in the system tray opens a short menu: **Settings...**, the window position memory status line, **Open the config / log folder**, the currently held keys, and **Exit**.
 
-**Settings...** opens a resizable settings window with all the toggles below, grouped in titled frames, their long descriptions word-wrapped to the window's width, and a scrollbar that is always shown (greyed out when everything fits). Nothing takes effect until **Apply**. **Cancel** puts back what was set when the window was opened (even what was applied since) and closes it, **Defaults** only ticks the built-in defaults (**Apply** still has to be pressed), and closing the window with unapplied changes (title bar X, Alt+F4, Esc) asks first. The window opens centered on the monitor the cursor is on and can be moved/resized like any other (also with winkey+LMB/RMB). Its position and size are not saved by it: register it with the window position memory (winkey+LMB drag, then RMB) if you want that.
+**Settings...** opens a resizable settings window with all the toggles below, grouped in titled frames, their long descriptions word-wrapped to the window's width, and a scrollbar that is always shown (greyed out when everything fits; the mouse wheel and PageUp/PageDown/Home/End scroll too). Nothing takes effect until **Apply**. **Cancel** puts back what was set when the window was opened (even what was applied since) and closes it, **Defaults** only ticks the built-in defaults (**Apply** still has to be pressed), and closing the window with unapplied changes (title bar X, Alt+F4, Esc) asks first. The window opens centered on the monitor the cursor is on and can be moved/resized like any other (also with winkey+LMB/RMB). Its position and size are not saved by it: register it with the window position memory (winkey+LMB drag, then RMB) if you want that.
 
 The toggles:
 
@@ -102,8 +102,6 @@ The toggles:
 | **Remember where you move/resize registered windows** | On by default; off = only the place a window had when registered is remembered (un-register and register again to change it). |
 | **Also restore windows already open at startup** | Off by default; off = windows open when winbollocks starts (or the feature is switched on) are left where they are. |
 | **Also restore a window that matches its rule again** | On by default; off = a window whose title changed away from its rule and back is left where it is (a window that appears new is always restored). |
-| **Open the config / log folder** | Opens the folder of the settings, rules and state files / of the log file in Explorer. |
-| **Diagnostic Input State** | A read-only menu item showing exactly what modifier keys the app currently thinks are held down. |
 
 ---
 

@@ -327,7 +327,7 @@ func (m *windowMemoryManager) claim(hwnd windows.Handle, ref slotRef, owner clai
 	cl := &claimState{ref: ref, owner: owner, restore: m.newPendingRestore()}
 	if m.takeRematchMark(hwnd, owner.pid) && !m.restoreRematched.Load() {
 		cl.restore = nil // see windowMemoryRestoreRematched: it stays where it is, the sampler seeds its baseline from there
-		logf("window position memory: HWND=0x%X matches rule %q again after having been released in this run; leaving it where it is (restoring rematched windows is off in the systray)", hwnd, ref.RuleID)
+		logf("window position memory: HWND=0x%X matches rule %q again after having been released in this run; leaving it where it is (restoring rematched windows is off in Settings)", hwnd, ref.RuleID)
 	}
 	m.claims[hwnd] = cl
 	return nil
@@ -544,7 +544,7 @@ func startWindowMemory() {
 	st := m.status()
 	startupNote := "each claimed window is put at its spot in a moment"
 	if !m.restoreAtStartup.Load() {
-		startupNote = "they are left where they are, restoring the windows that were already open is off in the systray"
+		startupNote = "they are left where they are, restoring the windows that were already open is off in Settings"
 	}
 	logf("window position memory: %d rule(s), %d remembered spot(s); of %d visible window(s), %d are covered by a rule and %d claimed a spot (%s)",
 		st.Rules, st.Slots, rep.Scanned, rep.Matched, len(rep.Claimed), startupNote)

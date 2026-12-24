@@ -8,7 +8,7 @@ code can't say: decisions, the remaining design, open questions. Update it after
 The user registers a window (winkey+LMB move gesture, then RMB while moving). winbollocks then remembers that
 window's position, size and maximized/minimized state per monitor layout, and puts it back whenever a matching
 window appears. The stored position always wins when a window re-matches after its title changed back. At startup
-(or when the master switch is turned on) the windows that are already open are only restored if the systray option
+(or when the master switch is turned on) the windows that are already open are only restored if the setting
 "restore the windows already open" is on (default off). With "remember where you move registered windows" off (default
 on) only the placement given at registration is remembered, to change it the window is un-registered and registered again.
 
@@ -214,6 +214,11 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
    by hand). The tray menu now has only Settings..., the memory status line, the two folders, the held keys and Exit. Needs the
    common-controls manifest from `gen_ico_resource.go` (`regen_syso.bat`) to look themed. Not verified on real hardware: DPI change
    between monitors while it is open, a very small work area, and the window position memory restoring it.
+
+15. Review of step 14. `gen_ico_resource.go` didn't compile (`UseCommonControlsV6` is the field), so `regen_syso.bat` must be
+    re-run. No `BS_NOTIFY` on the checkboxes (keyboard focus is followed in `settingsDialogMessage`), PageUp/PageDown/Home/End
+    scroll, group titles wrap, Cancel puts a command line override back even if the value didn't change, and the settings window
+    reports its own show/move/foreground events to `winEventProc` (`reportWinEvent`, the hook skips our process).
 
 ## Step 6, the restore executor: DONE (see Done, item 6)
 

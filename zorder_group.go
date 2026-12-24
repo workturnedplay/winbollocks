@@ -300,7 +300,7 @@ func minimizeUnsendableWindow(target windows.Handle) {
 	focusedSentToBackHwnd.CompareAndSwap(uintptr(target), 0)
 
 	procName := getProcessNameFast(getWindowPID(target))
-	logf("WARNING: WORKAROUND: couldn't send HWND=0x%X (%s) to the back by any method, so it was MINIMIZED instead (toggle this in the systray).", target, procName)
+	logf("WARNING: WORKAROUND: couldn't send HWND=0x%X (%s) to the back by any method, so it was MINIMIZED instead (toggle this in Settings).", target, procName)
 	showTrayInfo(selfName, fmt.Sprintf("Couldn't send %s to the back (it resists z-order changes), so it was minimized instead.", procName))
 }
 
@@ -327,7 +327,7 @@ func verifySentToBackOrMinimize(target windows.Handle) {
 		return
 	}
 	if !minimizeWhenCantSendToBack.Load() {
-		logf("verifySentToBackOrMinimize: the minimize workaround is disabled (systray toggle); leaving HWND=0x%X where it is", target)
+		logf("verifySentToBackOrMinimize: the minimize workaround is disabled (in Settings); leaving HWND=0x%X where it is", target)
 		return
 	}
 	minimizeUnsendableWindow(target)

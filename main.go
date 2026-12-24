@@ -3009,7 +3009,7 @@ var persistedSettings = []persistedSetting{
 	atomicBoolSetting("bypassGesturesWhenFullscreen", &bypassGesturesWhenFullscreen, fixedDefault(false)),      // default off; opt-in
 	atomicBoolSetting("allowZOrderGesturesOnFullscreen", &allowZOrderGesturesOnFullscreen, fixedDefault(true)), // default on; only matters while bypassGesturesWhenFullscreen is on
 	// default off under a detected (and detection-enabled) hypervisor guest; see its own doc comment
-	atomicBoolSetting("shiftMirrorResizeEnabled", &shiftMirrorResizeEnabled, func() bool { return !(virtualizationDetectionDefault && isVirtualized) }),
+	atomicBoolSetting("shiftMirrorResizeEnabled", &shiftMirrorResizeEnabled, func() bool { return !virtualizationDetectionDefault || !isVirtualized }),
 	atomicBoolSetting("radialCenterResizeEnabled", &radialCenterResizeEnabled, fixedDefault(false)),
 	atomicBoolSetting("allowShiftHeldBeforeResizeGesture", &allowShiftHeldBeforeResizeGesture, fixedDefault(true)), // default on; shift+winkey+RMB starts resize with Shift effect applied
 	atomicBoolSetting("useThreadAttachInputForFocus", &useThreadAttachInputForFocus, fixedDefault(false)),          // default false because for some reason it doesn't seem needed right now 17 July 2026, for me, tho I coulda sworn it was, before!
@@ -4782,7 +4782,7 @@ func hideOverlay() {
 	}
 }
 
-// bypassFullscreenOptionName is shared by the systray text and the refusal reason.
+// bypassFullscreenOptionName is shared by the settings window's text and the refusal reason.
 const bypassFullscreenOptionName = "Refuse gestures on fullscreen windows"
 const bypassFullscreenMenuText = bypassFullscreenOptionName + " (the click is swallowed and a red notice is shown, so a gesture never leaks into e.g. a game)"
 
@@ -4854,7 +4854,7 @@ func gestureRefusalReason(hwnd windows.Handle, kind gestureKind) string {
 		}
 	}
 	if fullscreenRefusalAppliesTo(kind) && isWindowFullscreenOnMonitor(hwnd) {
-		return "the target window is fullscreen and the systray option \"" + bypassFullscreenOptionName + "\" is on"
+		return "the target window is fullscreen and the setting \"" + bypassFullscreenOptionName + "\" is on"
 	}
 	return ""
 }
@@ -7707,11 +7707,17 @@ var wndProc = windows.NewCallback(func(hwnd windows.Handle, msg uint32, wParam, 
 			//PostMessage is asynchronous. It places WM_NULL at the very end of your thread's message queue and returns immediately.
 			//so, SendMessage below: // Synchronously flushes message processing on hwnd
 			_ = wincoe.SendMessage(hwnd /*yes hwnd, not hMenu!*/, wincoe.WM_NULL, 0, 0) // Send WM_NULL, cannot fail, it's also CheckNone
-			restoreForegroundAfterTrayMenu()
+			// Opening the settings window takes the foreground itself, and must do so while we still own it: after
+			// giving it away, Windows' focus stealing prevention may refuse to give it back.
+			if cmd != MENU_SETTINGS {
+				restoreForegroundAfterTrayMenu()
+			}
 
 			switch cmd {
 			case MENU_SETTINGS:
-				showSettingsWindow()
+				if !showSettingsWindow() {
+					restoreForegroundAfterTrayMenu()
+				}
 
 			case MENU_OPEN_CONFIG_FOLDER, MENU_OPEN_LOG_FOLDER:
 				handleWindowMemoryMenuCommand(cmd)
@@ -9457,9 +9463,9 @@ func runApplication(_token theILockedMainThreadToken) error { //XXX: must be cal
 	logf("Started %s %s", selfName, GetVersion())
 	switch {
 	case isVirtualized && virtualizationDetectionEnabled.Load():
-		logf("Detected running under virtualization (%s); Shift-mirror resize cursor-warp accelerator defaults to disabled (toggle via systray if you find it actually works fine for you)", virtualizationEvidence)
+		logf("Detected running under virtualization (%s); Shift-mirror resize cursor-warp accelerator defaults to disabled (toggle it in Settings if you find it actually works fine for you)", virtualizationEvidence)
 	case isVirtualized:
-		logf("Detected running under virtualization (%s), but the virtualization-detection systray toggle is off; Shift-mirror resize cursor-warp accelerator defaults to enabled anyway", virtualizationEvidence)
+		logf("Detected running under virtualization (%s), but the virtualization-detection setting is off; Shift-mirror resize cursor-warp accelerator defaults to enabled anyway", virtualizationEvidence)
 	default:
 		logf("No virtualization signature detected; Shift-mirror resize cursor-warp accelerator defaults to enabled")
 	}
@@ -10324,7 +10330,9 @@ func winEventProc(hWinEventHook windows.Handle, event uint32, hwnd windows.Handl
 			eventName, targetHwnd, rootHwnd, idObject, idChild, title, class, pid, procName, res2)
 	}
 
-	if event == wincoe.EVENT_SYSTEM_FOREGROUND && targetHwnd != 0 && !isOwnWindow(targetHwnd) {
+	// (the settings window is ours too, but for this it's an ordinary window, see isInternalOwnWindow; it reports
+	// itself, see reportWinEvent)
+	if event == wincoe.EVENT_SYSTEM_FOREGROUND && targetHwnd != 0 && !isInternalOwnWindow(targetHwnd) {
 		class, res3 := wincoe.GetClassName(targetHwnd)
 		if res3.Failed() {
 			// This lookup only feeds lastKnownUserForegroundHwnd (used to

@@ -89,6 +89,18 @@ func TestApplySettingValuesAndCancel(t *testing.T) {
 	if n := applySettingValues(snap.values, snap.overrides); n != 0 {
 		t.Errorf("nothing left to change, got %d", n)
 	}
+
+	// Off and on again through two Applies: the value equals the snapshot again, the override still has to come back.
+	applySettingValues(settingValues{&disableFileLogging: false}, nil)
+	applySettingValues(settingValues{&disableFileLogging: true}, nil)
+	contains("disableFileLogging = true")
+	if n := applySettingValues(snap.values, snap.overrides); n != 1 {
+		t.Errorf("Cancel must put the override back, changed %d, want 1", n)
+	}
+	contains("disableFileLogging = false")
+	if noLog.skip == nil {
+		t.Error("Cancel must put the command line override back even if the value didn't change")
+	}
 }
 
 func TestSettingsWindowPlacement(t *testing.T) {
