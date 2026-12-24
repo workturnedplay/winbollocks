@@ -112,29 +112,46 @@ func measureTextExtent(hwnd, font windows.Handle, text string, maxWidth int32, f
 	if text == "" {
 		return 0, 0, nil // DrawText reports a height of 0 for it, which the call's failure check would mistake for a failure
 	}
-	textPtr, convErr := windows.UTF16PtrFromString(text)
-	if convErr != nil {
-		return 0, 0, fmt.Errorf("measureTextExtent: converting the text to UTF-16: %w", convErr)
-	}
-	hdc, getRes := wincoe.GetDC(hwnd)
-	if getRes.Failed() {
-		return 0, 0, fmt.Errorf("measureTextExtent: GetDC(HWND=0x%X) failed: %w", hwnd, getRes.Err)
-	}
-	defer func() {
-		if !wincoe.ReleaseDC(hwnd, hdc) {
-			logf("measureTextExtent: ReleaseDC(0x%X, 0x%X) reported that the DC wasn't released", hwnd, hdc)
-		}
-	}()
-
-	rect := wincoe.RECT{Right: maxWidth}
-	err = withSelectedFont(hdc, font, func() error {
-		if drawRes := wincoe.DrawText(hdc, textPtr, wincoe.DrawTextLengthNullTerminated, &rect, flags|wincoe.DT_CALCRECT); drawRes.Failed() {
-			return fmt.Errorf("DrawText(DT_CALCRECT) failed: %w", drawRes.Err)
-		}
-		return nil
+	err = withWindowDC(hwnd, font, func(hdc windows.Handle) error {
+		var measureErr error
+		width, height, measureErr = measureTextOnDC(hdc, text, maxWidth, flags)
+		return measureErr
 	})
 	if err != nil {
 		return 0, 0, fmt.Errorf("measureTextExtent: %w", err)
+	}
+	return width, height, nil
+}
+
+// withWindowDC runs fn with a DC of hwnd that has font selected into it (0: the DC's own font), and releases it.
+func withWindowDC(hwnd, font windows.Handle, fn func(hdc windows.Handle) error) error {
+	hdc, getRes := wincoe.GetDC(hwnd)
+	if getRes.Failed() {
+		return fmt.Errorf("withWindowDC: GetDC(HWND=0x%X) failed: %w", hwnd, getRes.Err)
+	}
+	defer func() {
+		if !wincoe.ReleaseDC(hwnd, hdc) {
+			logf("withWindowDC: ReleaseDC(0x%X, 0x%X) reported that the DC wasn't released", hwnd, hdc)
+		}
+	}()
+	if err := withSelectedFont(hdc, font, func() error { return fn(hdc) }); err != nil {
+		return fmt.Errorf("withWindowDC: %w", err)
+	}
+	return nil
+}
+
+// measureTextOnDC is measureTextExtent on a DC that is ready, for measuring many texts with one DC.
+func measureTextOnDC(hdc windows.Handle, text string, maxWidth int32, flags uint32) (width, height int32, err error) {
+	if text == "" {
+		return 0, 0, nil // see measureTextExtent
+	}
+	textPtr, convErr := windows.UTF16PtrFromString(text)
+	if convErr != nil {
+		return 0, 0, fmt.Errorf("measureTextOnDC: converting the text to UTF-16: %w", convErr)
+	}
+	rect := wincoe.RECT{Right: maxWidth}
+	if drawRes := wincoe.DrawText(hdc, textPtr, wincoe.DrawTextLengthNullTerminated, &rect, flags|wincoe.DT_CALCRECT); drawRes.Failed() {
+		return 0, 0, fmt.Errorf("measureTextOnDC: DrawText(DT_CALCRECT) failed: %w", drawRes.Err)
 	}
 	return rect.Right - rect.Left, rect.Bottom - rect.Top, nil
 }

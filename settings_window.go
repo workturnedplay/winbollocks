@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -36,7 +37,8 @@ import (
 // it with the window position memory (winkey+LMB drag, then RMB) if that's wanted.
 //
 // Window tree: the window > [the viewport (owns the scrollbar) > the canvas (as tall as the content, moved to
-// scroll) > the checkboxes] + the three buttons. The group frames are painted by the canvas itself.
+// scroll) > the checkboxes] + the three buttons and the scroll hint between them. The group frames are painted by the
+// canvas itself. Colors and dark mode are in settings_theme.go.
 //
 // Everything here runs on the MAIN thread only.
 
@@ -58,7 +60,7 @@ const (
 	settingsDefaultDPI uint32 = 96
 
 	settingsInitialWidth  int32 = 760
-	settingsMinWidth      int32 = 420
+	settingsMinWidth      int32 = 560 // leaves room for the scroll hint between the buttons
 	settingsMinHeight     int32 = 240
 	settingsMargin        int32 = 10 // around the group frames and the buttons
 	settingsPadding       int32 = 10 // inside a group frame
@@ -88,6 +90,16 @@ const (
 
 // settingsTitleFlags is how group titles are laid out, both when painted and when measured.
 const settingsTitleFlags = wincoe.DT_WORDBREAK | wincoe.DT_NOPREFIX
+
+const (
+	settingsGlyphGap   int32 = 4 // between a custom drawn check glyph and its text
+	settingsHintTopGap int32 = 6
+
+	// settingsSlowLayout is how long a relayout may take before it's logged.
+	settingsSlowLayout = 8 * time.Millisecond
+)
+
+var lastSlowSettingsLayoutLogTime atomic.Int64
 
 // settingsScrollKeys are the keys that scroll the content, with the scrollbar request each one stands for.
 var settingsScrollKeys = map[uintptr]uintptr{
@@ -317,6 +329,7 @@ type settingsLayoutMetrics struct {
 type settingsGroupSizes struct {
 	TitleWidth, TitleHeight int32
 	ItemHeights             []int32
+	ItemWidths              []int32 // parallel to ItemHeights; an item without one gets the full width
 }
 
 type settingsGroupRects struct {
@@ -348,9 +361,13 @@ func layoutSettings(width int32, m settingsLayoutMetrics, groups []settingsGroup
 		title := wincoe.RECT{Left: left, Top: y, Right: left + min(g.TitleWidth, itemWidth), Bottom: y + g.TitleHeight}
 		frameTop := y + g.TitleHeight/2
 		y += g.TitleHeight
-		for _, h := range g.ItemHeights {
+		for i, h := range g.ItemHeights {
 			y += m.ItemSpacing
-			out.Items = append(out.Items, wincoe.RECT{Left: left, Top: y, Right: left + itemWidth, Bottom: y + h})
+			right := left + itemWidth
+			if i < len(g.ItemWidths) {
+				right = left + max(min(g.ItemWidths[i], itemWidth), 1)
+			}
+			out.Items = append(out.Items, wincoe.RECT{Left: left, Top: y, Right: right, Bottom: y + h})
 			y += h
 		}
 		y += m.Padding
@@ -377,11 +394,23 @@ func settingsWindowPlacement(work wincoe.RECT, wantW, wantH int32) wincoe.RECT {
 type settingsControl struct {
 	item settingsItem
 	hwnd windows.Handle
+
+	extent wrappedExtent // of the label
+	placed wincoe.RECT   // where the checkbox was last moved to
 }
 
 type settingsWindow struct {
 	hwnd, viewport, canvas           windows.Handle
 	applyBtn, cancelBtn, defaultsBtn windows.Handle
+
+	hintLabel windows.Handle // says that there is more to scroll to
+	hintText  string         // what hintLabel shows
+
+	palette       settingsPalette
+	brushes       settingsBrushes
+	checkboxTheme windows.Handle  // theme data for the custom drawn checkboxes, 0 until needed
+	titleExtents  []wrappedExtent // of the group titles
+	lineHeight    int32           // of one line of text
 
 	font windows.Handle // 0: the controls use the system font
 	dpi  uint32         // 0 until known
@@ -569,6 +598,9 @@ func openSettingsWindow() (retErr error) {
 	if err = w.rebuildFont(); err != nil {
 		logf("openSettingsWindow: continuing with the system font: %v", err)
 	}
+	if err = w.applyTheme(currentSettingsPalette()); err != nil { // before it is shown, so it doesn't flash light
+		logf("openSettingsWindow: continuing with the default look: %v", err)
+	}
 	w.loadValues(w.snapshot.values)
 	if err = w.placeInitial(work); err != nil {
 		return fmt.Errorf("openSettingsWindow: %w", err)
@@ -632,6 +664,11 @@ func (w *settingsWindow) createChildren() error {
 			return fmt.Errorf("createChildren: button %q: %w", b.text, err)
 		}
 	}
+	w.hintLabel, err = createSettingsHWND(0, "STATIC", "", wincoe.WS_CHILD|wincoe.WS_VISIBLE|wincoe.SS_CENTER|wincoe.SS_NOPREFIX,
+		0, 0, w.hwnd, 0)
+	if err != nil {
+		return fmt.Errorf("createChildren: scroll hint: %w", err)
+	}
 	return nil
 }
 
@@ -657,23 +694,34 @@ func (w *settingsWindow) rebuildFont() error {
 	old := w.font
 	w.font = font
 	w.measuredWidth = 0
-	targets := []windows.Handle{w.defaultsBtn, w.applyBtn, w.cancelBtn}
-	for _, c := range w.controls {
-		targets = append(targets, c.hwnd)
+	w.titleExtents = nil // measured with the old font
+	for i := range w.controls {
+		w.controls[i].extent = wrappedExtent{}
 	}
-	for _, hwnd := range targets {
+	w.closeCheckboxTheme() // its sizes are those of the old DPI
+	for _, hwnd := range w.controlHWNDs() {
 		_ = wincoe.SendMessage(hwnd, wincoe.WM_SETFONT, uintptr(font), 1)
 	}
-	deleteSettingsFont(old)
+	deleteGDIObject(old)
 	return nil
 }
 
-func deleteSettingsFont(font windows.Handle) {
-	if font == 0 {
+// controlHWNDs lists every control of the window: the buttons, the scroll hint and the checkboxes.
+func (w *settingsWindow) controlHWNDs() []windows.Handle {
+	out := []windows.Handle{w.defaultsBtn, w.applyBtn, w.cancelBtn, w.hintLabel}
+	for _, c := range w.controls {
+		out = append(out, c.hwnd)
+	}
+	return out
+}
+
+// deleteGDIObject deletes a font or a brush, 0 is ignored.
+func deleteGDIObject(object windows.Handle) {
+	if object == 0 {
 		return
 	}
-	if res := wincoe.GdiDeleteObject(font); res.Failed() {
-		logf("deleteSettingsFont: DeleteObject(0x%X) failed: %v", font, res.Err)
+	if res := wincoe.GdiDeleteObject(object); res.Failed() {
+		logf("deleteGDIObject: DeleteObject(0x%X) failed: %v", object, res.Err)
 	}
 }
 
@@ -721,7 +769,9 @@ func (w *settingsWindow) layoutWindow() {
 	moveSettingsHWND(w.defaultsBtn, button(m))
 	moveSettingsHWND(w.applyBtn, button(cancelX-m-bw))
 	moveSettingsHWND(w.cancelBtn, button(cancelX))
-	for _, hwnd := range [...]windows.Handle{w.defaultsBtn, w.applyBtn, w.cancelBtn} {
+	hintLeft := m + bw + m
+	moveSettingsHWND(w.hintLabel, wincoe.RECT{Left: hintLeft, Top: viewportBottom + w.px(settingsHintTopGap), Right: max(cancelX-m-bw-m, hintLeft), Bottom: ch})
+	for _, hwnd := range [...]windows.Handle{w.defaultsBtn, w.applyBtn, w.cancelBtn, w.hintLabel} {
 		invalidateSettingsHWND(hwnd)
 	}
 	invalidateSettingsHWND(w.hwnd)
@@ -737,27 +787,107 @@ func (w *settingsWindow) layoutMetrics() settingsLayoutMetrics {
 	}
 }
 
-// measure is measureTextExtent with the window's font, estimating if that fails.
-func (w *settingsWindow) measure(text string, maxWidth int32, flags uint32) (width, height int32) {
-	width, height, err := measureTextExtent(w.canvas, w.font, text, maxWidth, flags)
-	if err != nil {
-		logf("settings window: couldn't measure a text, estimating its size instead: %v", err)
-		return estimateNoticeTextSize(text, maxWidth)
-	}
-	return width, height
+// wrappedExtent remembers one word-wrapped measurement. Wrapping is greedy, so every width between the widest line
+// and the width measured at gives the same lines: within that range there is nothing to measure again.
+type wrappedExtent struct {
+	measuredAt, width, height int32
 }
 
+func (e wrappedExtent) validFor(maxWidth int32) bool {
+	return e.height > 0 && maxWidth >= e.width && maxWidth <= e.measuredAt
+}
+
+// extentOf is the size text needs within maxWidth: from cache if that is still right, else measured on hdc (0: no DC
+// could be had) and, if that isn't possible, estimated.
+func extentOf(hdc windows.Handle, cache *wrappedExtent, text string, maxWidth int32, flags uint32) (width, height int32) {
+	if cache.validFor(maxWidth) {
+		return cache.width, cache.height
+	}
+	if hdc != 0 {
+		measuredW, measuredH, err := measureTextOnDC(hdc, text, maxWidth, flags)
+		if err == nil {
+			*cache = wrappedExtent{measuredAt: maxWidth, width: measuredW, height: measuredH}
+			return measuredW, measuredH
+		}
+		logf("settings window: couldn't measure a text, estimating its size instead: %v", err)
+	}
+	return estimateNoticeTextSize(text, maxWidth)
+}
+
+// measureGroups sizes every title and checkbox for a canvas width pixels wide, all with one DC.
 func (w *settingsWindow) measureGroups(width int32, m settingsLayoutMetrics) []settingsGroupSizes {
-	textWidth := max(settingsItemWidth(width, m)-w.px(settingsCheckboxInset), 1)
-	sizes := make([]settingsGroupSizes, len(w.groups))
-	for gi, g := range w.groups {
-		sizes[gi].TitleWidth, sizes[gi].TitleHeight = w.measure(g.title, settingsItemWidth(width, m), settingsTitleFlags)
-		for _, item := range g.items {
-			_, h := w.measure(menuEscape(item.label), textWidth, wincoe.DT_WORDBREAK)
-			sizes[gi].ItemHeights = append(sizes[gi].ItemHeights, max(h+w.px(settingsItemSlack), w.px(settingsMinItemHeight)))
+	itemWidth := settingsItemWidth(width, m)
+	textWidth := max(itemWidth-w.px(settingsCheckboxInset), 1)
+	if len(w.titleExtents) != len(w.groups) {
+		w.titleExtents = make([]wrappedExtent, len(w.groups))
+	}
+	var sizes []settingsGroupSizes
+	measureAll := func(hdc windows.Handle) {
+		sizes = make([]settingsGroupSizes, len(w.groups))
+		if hdc != 0 {
+			if _, lineHeight, err := measureTextOnDC(hdc, "Ag", itemWidth, wincoe.DT_SINGLELINE); err != nil {
+				logf("settings window: couldn't measure the line height: %v", err)
+			} else {
+				w.lineHeight = lineHeight
+			}
+		}
+		next := 0 // index into w.controls, which are in the order of the groups' items
+		for gi, g := range w.groups {
+			sizes[gi].TitleWidth, sizes[gi].TitleHeight = extentOf(hdc, &w.titleExtents[gi], g.title, itemWidth, settingsTitleFlags)
+			for _, item := range g.items {
+				if next >= len(w.controls) {
+					logf("settings window: BUG: more items than the %d controls", len(w.controls))
+					return
+				}
+				c := &w.controls[next]
+				next++
+				usedWidth, h := extentOf(hdc, &c.extent, menuEscape(item.label), textWidth, wincoe.DT_WORDBREAK)
+				sizes[gi].ItemHeights = append(sizes[gi].ItemHeights, max(h+w.px(settingsItemSlack), w.px(settingsMinItemHeight)))
+				// only as wide as its text needs: a checkbox whose wrapping didn't change then needn't be moved
+				sizes[gi].ItemWidths = append(sizes[gi].ItemWidths, usedWidth+w.px(settingsCheckboxInset))
+			}
+		}
+	}
+	err := withWindowDC(w.canvas, w.font, func(hdc windows.Handle) error {
+		measureAll(hdc)
+		return nil
+	})
+	if err != nil {
+		logf("settings window: measureGroups: %v", err)
+		if sizes == nil {
+			measureAll(0)
 		}
 	}
 	return sizes
+}
+
+// placeControls moves the checkboxes whose place changed, without painting in between, and repaints once. It
+// returns how many were moved.
+func (w *settingsWindow) placeControls(previousFrames []settingsGroupRects) int {
+	var moved []int
+	for i := range w.controls {
+		if i >= len(w.layout.Items) {
+			logf("settings window: BUG: %d controls but only %d laid out", len(w.controls), len(w.layout.Items))
+			break
+		}
+		if w.controls[i].placed != w.layout.Items[i] {
+			moved = append(moved, i)
+		}
+	}
+	if len(moved) == 0 {
+		if !slices.Equal(previousFrames, w.layout.Groups) {
+			invalidateSettingsHWND(w.canvas)
+		}
+		return 0
+	}
+	_ = wincoe.SendMessage(w.canvas, wincoe.WM_SETREDRAW, 0, 0)
+	for _, i := range moved {
+		moveSettingsHWND(w.controls[i].hwnd, w.layout.Items[i])
+		w.controls[i].placed = w.layout.Items[i]
+	}
+	_ = wincoe.SendMessage(w.canvas, wincoe.WM_SETREDRAW, 1, 0)
+	redrawSettingsHWND(w.canvas)
+	return len(moved)
 }
 
 // layoutContent word-wraps everything for the viewport's width (only if that changed) and updates the scrolling.
@@ -773,23 +903,26 @@ func (w *settingsWindow) layoutContent() {
 		return
 	}
 	remeasure := width != w.measuredWidth
+	var started time.Time
+	var measuring time.Duration
+	var previousFrames []settingsGroupRects
 	if remeasure {
+		started = time.Now()
 		m := w.layoutMetrics()
-		w.layout = layoutSettings(width, m, w.measureGroups(width, m))
+		sizes := w.measureGroups(width, m)
+		measuring = time.Since(started)
+		previousFrames = w.layout.Groups
+		w.layout = layoutSettings(width, m, sizes)
 		w.measuredWidth = width
 	}
 	w.scrollPos = min(max(w.scrollPos, 0), w.maxScroll())
 	moveSettingsHWND(w.canvas, wincoe.RECT{Top: -w.scrollPos, Right: width, Bottom: -w.scrollPos + max(w.layout.Height, w.viewportHeight)})
 	if remeasure {
-		for i, c := range w.controls {
-			if i >= len(w.layout.Items) {
-				logf("settings window: BUG: %d controls but only %d laid out", len(w.controls), len(w.layout.Items))
-				break
-			}
-			moveSettingsHWND(c.hwnd, w.layout.Items[i])
-			invalidateSettingsHWND(c.hwnd)
+		moved := w.placeControls(previousFrames)
+		if total := time.Since(started); total > settingsSlowLayout && rateLimitedLogDue(&lastSlowSettingsLayoutLogTime, time.Second) {
+			logf("settings window: slow relayout: %v, of which measuring the texts %v; %d of %d checkboxes had to be moved (log rate-limited to 1/sec)",
+				total, measuring, moved, len(w.controls))
 		}
-		invalidateSettingsHWND(w.canvas)
 	}
 	w.updateScrollbar()
 }
@@ -807,6 +940,34 @@ func (w *settingsWindow) updateScrollbar() {
 		NPos:  w.scrollPos,
 	}
 	_ = wincoe.SetScrollInfo(w.viewport, wincoe.SB_VERT, &si, true)
+	w.updateScrollHint()
+}
+
+// settingsScrollHint is what the scroll hint says when scrolled to pos out of maxScroll.
+func settingsScrollHint(pos, maxScroll int32) string {
+	switch {
+	case maxScroll <= 0:
+		return ""
+	case pos <= 0:
+		return "▼ More settings below\n(wheel, scrollbar, PgDn)"
+	case pos >= maxScroll:
+		return "▲ More settings above\n(wheel, scrollbar, PgUp)"
+	default:
+		return "▲▼ More above and below\n(wheel, scrollbar, PgUp/PgDn)"
+	}
+}
+
+// updateScrollHint says between the buttons whether there is more to see, and how to get there.
+func (w *settingsWindow) updateScrollHint() {
+	hint := settingsScrollHint(w.scrollPos, w.maxScroll())
+	if w.hintLabel == 0 || hint == w.hintText {
+		return
+	}
+	if err := wincoe.SetWindowText(w.hintLabel, hint); err != nil {
+		logf("settings window: updateScrollHint: %v", err)
+		return
+	}
+	w.hintText = hint
 }
 
 func (w *settingsWindow) scrollTo(pos int32) {
@@ -912,13 +1073,11 @@ func (w *settingsWindow) paintCanvas() {
 	}
 	defer wincoe.EndPaint(w.canvas, &ps)
 
-	lineBrush, lineRes := wincoe.GetSysColorBrush(wincoe.COLOR_BTNSHADOW)
-	backBrush, backRes := wincoe.GetSysColorBrush(wincoe.COLOR_WINDOW)
-	if lineRes.Failed() || backRes.Failed() {
-		logf("settings window: GetSysColorBrush failed: %v / %v", lineRes.Err, backRes.Err)
-		return
+	lineBrush, backBrush := w.brushes.frame, w.brushes.panel
+	if lineBrush == 0 || backBrush == 0 {
+		return // applyTheme failed, which was logged then
 	}
-	prepareSettingsDC(hdc)
+	prepareSettingsDC(hdc, w.palette.text)
 
 	fill := func(r wincoe.RECT, brush windows.Handle) {
 		if fillRes := wincoe.FillRect(hdc, &r, brush); fillRes.Failed() {
@@ -951,12 +1110,12 @@ func (w *settingsWindow) paintCanvas() {
 	}
 }
 
-// prepareSettingsDC sets the text look used on the canvas.
-func prepareSettingsDC(hdc windows.Handle) {
+// prepareSettingsDC sets the text look used in the settings window.
+func prepareSettingsDC(hdc windows.Handle, color uint32) {
 	if res := wincoe.GdiSetBkMode(hdc, wincoe.SetBkMode_TRANSPARENT); res.Failed() {
 		logf("settings window: SetBkMode failed: %v", res.Err)
 	}
-	if res := wincoe.GdiSetTextColor(hdc, wincoe.GetSysColor(wincoe.COLOR_WINDOWTEXT)); res.Failed() {
+	if res := wincoe.GdiSetTextColor(hdc, color); res.Failed() {
 		logf("settings window: SetTextColor failed: %v", res.Err)
 	}
 }
@@ -1121,8 +1280,10 @@ func (w *settingsWindow) destroy() {
 }
 
 func (w *settingsWindow) release() {
-	deleteSettingsFont(w.font)
+	deleteGDIObject(w.font)
 	w.font = 0
+	w.brushes.delete()
+	w.closeCheckboxTheme()
 	if settingsUI == w {
 		settingsUI = nil
 	}
@@ -1202,6 +1363,9 @@ func (w *settingsWindow) reportWinEvent(event uint32) {
 // settingsWndProc serves the window, the viewport and the canvas.
 func settingsWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) uintptr {
 	if w := settingsUI; w != nil && hwnd != 0 {
+		if result, handled := w.onColorMessage(hwnd, msg, wParam); handled {
+			return result
+		}
 		// Separate ifs and not a switch: HWNDs aren't an enum, which the exhaustive linter takes a switch on them for.
 		if hwnd == w.hwnd && w.onWindowMessage(msg, wParam, lParam) {
 			return 0
@@ -1211,7 +1375,7 @@ func settingsWndProc(hwnd windows.Handle, msg uint32, wParam, lParam uintptr) ui
 			return 0
 		}
 		if hwnd == w.canvas {
-			if handled, result := w.onCanvasMessage(msg, wParam); handled {
+			if handled, result := w.onCanvasMessage(msg, wParam, lParam); handled {
 				return result
 			}
 		}
@@ -1246,6 +1410,10 @@ func (w *settingsWindow) onWindowMessage(msg uint32, wParam, lParam uintptr) (ha
 	case wincoe.WM_MOUSEWHEEL: // bubbles up from whatever child got it
 		w.onWheel(wParam)
 		return true
+	case wincoe.WM_SETTINGCHANGE, wincoe.WM_SYSCOLORCHANGE: // eg. the app mode was switched between light and dark
+		w.refreshTheme()
+	case wincoe.WM_THEMECHANGED:
+		w.closeCheckboxTheme()
 	case wincoe.WM_DPICHANGED:
 		w.onDPIChanged(wParam, lParam)
 		return true
@@ -1263,21 +1431,18 @@ func (w *settingsWindow) onWindowMessage(msg uint32, wParam, lParam uintptr) (ha
 	return false
 }
 
-func (w *settingsWindow) onCanvasMessage(msg uint32, wParam uintptr) (handled bool, result uintptr) {
+func (w *settingsWindow) onCanvasMessage(msg uint32, wParam, lParam uintptr) (handled bool, result uintptr) {
 	switch msg {
 	case wincoe.WM_COMMAND:
 		if (wParam>>16)&0xFFFF == wincoe.BN_CLICKED {
 			w.refreshState()
 		}
 		return true, 0
-	case wincoe.WM_CTLCOLORSTATIC:
-		brush, res := wincoe.GetSysColorBrush(wincoe.COLOR_WINDOW)
-		if res.Failed() {
-			logf("settings window: GetSysColorBrush failed: %v", res.Err)
-			return false, 0
+	case wincoe.WM_NOTIFY:
+		hdr := *(**wincoe.NMHDR)(unsafe.Pointer(&lParam))
+		if hdr != nil && hdr.Code == wincoe.NM_CUSTOMDRAW {
+			return true, w.onCustomDraw(*(**wincoe.NMCUSTOMDRAW)(unsafe.Pointer(&lParam)))
 		}
-		prepareSettingsDC(windows.Handle(wParam))
-		return true, uintptr(brush)
 	case wincoe.WM_PAINT:
 		w.paintCanvas()
 		return true, 0

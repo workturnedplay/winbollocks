@@ -220,6 +220,11 @@ Title patterns were changed to whole-title matching after step 5 (see Decisions)
     scroll, group titles wrap, Cancel puts a command line override back even if the value didn't change, and the settings window
     reports its own show/move/foreground events to `winEventProc` (`reportWinEvent`, the hook skips our process).
 
+16. Settings window dark mode (`settings_theme.go`, wincoe `theme.go`): follows the app mode, live; checkboxes are custom
+    drawn in dark mode. A scroll hint sits between the buttons. Relayout measures with one DC, caches wrapped sizes and
+    moves only the checkboxes that changed. Not verified on real hardware: the dark scrollbar and buttons (undocumented
+    theme name and uxtheme ordinal), and whether resizing is now under the 25ms log threshold.
+
 ## Step 6, the restore executor: DONE (see Done, item 6)
 
 The original plan, kept as the reference for what was built:

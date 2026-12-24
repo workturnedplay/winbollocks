@@ -77,7 +77,7 @@ The following behaviors are implemented:
 
 Right-clicking the `winbollocks` icon in the system tray opens a short menu: **Settings...**, the window position memory status line, **Open the config / log folder**, the currently held keys, and **Exit**.
 
-**Settings...** opens a resizable settings window with all the toggles below, grouped in titled frames, their long descriptions word-wrapped to the window's width, and a scrollbar that is always shown (greyed out when everything fits; the mouse wheel and PageUp/PageDown/Home/End scroll too). Nothing takes effect until **Apply**. **Cancel** puts back what was set when the window was opened (even what was applied since) and closes it, **Defaults** only ticks the built-in defaults (**Apply** still has to be pressed), and closing the window with unapplied changes (title bar X, Alt+F4, Esc) asks first. The window opens centered on the monitor the cursor is on and can be moved/resized like any other (also with winkey+LMB/RMB). Its position and size are not saved by it: register it with the window position memory (winkey+LMB drag, then RMB) if you want that.
+**Settings...** opens a resizable settings window with all the toggles below, grouped in titled frames, their long descriptions word-wrapped to the window's width, and a scrollbar that is always shown (greyed out when everything fits; the mouse wheel and PageUp/PageDown/Home/End scroll too, and a text between the buttons says when there is more to see). The window follows the light/dark app mode of Windows. Nothing takes effect until **Apply**. **Cancel** puts back what was set when the window was opened (even what was applied since) and closes it, **Defaults** only ticks the built-in defaults (**Apply** still has to be pressed), and closing the window with unapplied changes (title bar X, Alt+F4, Esc) asks first. The window opens centered on the monitor the cursor is on and can be moved/resized like any other (also with winkey+LMB/RMB). Its position and size are not saved by it: register it with the window position memory (winkey+LMB drag, then RMB) if you want that.
 
 The toggles:
 
@@ -163,6 +163,20 @@ The keyboard hook exists to track modifier key state (Win / Shift / Ctrl / Alt),
 
 You need `go.exe` of Go language to compile this code into a standalone exe.
 No internet required to compile, if you have Go already installed.
+
+#### First: the icon and the manifest (`regen_syso.bat`)
+
+Go can't embed an icon or an application manifest by itself, but it links any `.syso` object file lying in the source folder into the `.exe`. `regen_syso.bat` runs `gen_ico_resource.go`, which makes `rsrc_windows_amd64.syso` (and `winbollocks.ico`) from `winbollocks.png`. It holds:
+
+* the icon (Explorer, systray, settings window),
+* the manifest: Common Controls v6 (modern checkboxes and buttons, which the dark settings window needs), per-monitor DPI awareness, Windows 10+ compatibility, and no elevation request.
+
+Run it before the build `.bat`:
+
+* once on a fresh copy of the source, if `rsrc_windows_amd64.syso` isn't there,
+* again whenever `winbollocks.png` or `gen_ico_resource.go` changes, or `github.com/tc-hib/winres` gets updated.
+
+A build without it works, but has no icon and old style controls. The build scripts warn if the file is missing, they can't tell whether it is outdated.
 
 #### Compile into .exe
 

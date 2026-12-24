@@ -20,6 +20,10 @@ rem echo Current DIR: "!SCRIPT_DIR!"
 rem I put custom Go in PATH
 set "goexe=go.exe"
 rem set "goexe=D:\custom-go\go\bin\go.exe"
+
+if not exist "rsrc_windows_amd64.syso" (
+  echo [^^!] WARNING: rsrc_windows_amd64.syso is missing: run regen_syso.bat first, else the .exe has no icon and no manifest ^(see README^)
+)
 if NOT "%1" == "silent" (
   echo Using GO exe as: %goexe%
   "%goexe%" version

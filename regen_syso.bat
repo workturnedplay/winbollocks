@@ -17,6 +17,8 @@ setlocal enabledelayedexpansion
 :: 3. Test: Use !SCRIPT_DIR! (safe), do NOT use %SCRIPT_DIR% or %~dp0 (unsafe)
 rem echo Current DIR: "!SCRIPT_DIR!"
 
+rem Makes the icon+manifest object that the build scripts link into the .exe; needed again only when
+rem winbollocks.png or gen_ico_resource.go changes (see README).
 go run gen_ico_resource.go
 echo "exit code %ERRORLEVEL%"
 rem echo "probably (re)made rsrc_windows_amd64.syso"
